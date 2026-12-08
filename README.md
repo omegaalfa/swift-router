@@ -1,18 +1,142 @@
+<p align="center">
+  <img src="docs/assets/swiftrouter-banner.svg" alt="SwiftRouter — Trie-based HTTP routing for modern PHP" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/omegaalfa/swift-router/actions/workflows/ci.yaml"><img src="https://github.com/omegaalfa/swift-router/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
+  <a href="https://packagist.org/packages/omegaalfa/swiftrouter"><img src="https://img.shields.io/packagist/v/omegaalfa/swiftrouter?label=Packagist" alt="Packagist"></a>
+  <a href="https://packagist.org/packages/omegaalfa/swiftrouter"><img src="https://img.shields.io/packagist/php-v/omegaalfa/swiftrouter?label=PHP" alt="PHP 8.4+"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/omegaalfa/swift-router" alt="MIT license"></a>
+</p>
+
 # SwiftRouter
 
-Router PHP moderno para PHP 8.4+, focado em matching eficiente por árvore, rotas estáticas, parâmetros dinâmicos, grupos e middleware. A árvore evita um scan linear de todas as rotas; rotas estáticas usam um fast-path e URLs dinâmicas repetidas podem usar cache.
+SwiftRouter é um roteador HTTP para PHP 8.4+ baseado em Trie. Ele separa
+registro, matching, dispatch e middleware, mantendo um fast path para rotas
+estáticas e caches limitados para workloads persistentes.
 
-O pacote expõe `RequestContext`, `Response` e middleware baseado nesses objetos. Middlewares PSR-15 podem ser registrados nas rotas e são adaptados no limite de execução. O caminho nativo de `dispatch()` continua usando `RequestContext` e `Response` sem conversão. PSR-7 e Laminas Diactoros permanecem dependências de interoperabilidade.
+> Esta documentação descreve o estado implementado no código-fonte atual.
+> Benchmarks são acompanhados de ambiente e limitações; cenários incompatíveis
+> são marcados como N/A.
 
-## Como instalar e quais são os requisitos?
+## Sumário
 
-- PHP >= 8.4
-- `psr/http-message`, `psr/http-server-handler`, `psr/http-server-middleware`
-- `laminas/laminas-diactoros`
+- [Por que usar o SwiftRouter?](#por-que-usar-o-swiftrouter)
+- [Como instalar e quais versões são suportadas?](#como-instalar-e-quais-versões-são-suportadas)
+- [Como executar o primeiro dispatch?](#como-executar-o-primeiro-dispatch)
+- [Como registrar rotas?](#como-registrar-rotas)
+- [Como funcionam parâmetros, sufixos e precedência?](#como-funcionam-parâmetros-sufixos-e-precedência)
+- [Como usar grupos e controllers?](#como-usar-grupos-e-controllers)
+- [Como compor middlewares?](#como-compor-middlewares)
+- [Como usar PSR-7 e PSR-15?](#como-usar-psr-7-e-psr-15)
+- [Como interpretar RequestContext e Response?](#como-interpretar-requestcontext-e-response)
+- [Como tratar HEAD, OPTIONS, 404, 405 e Allow?](#como-tratar-head-options-404-405-e-allow)
+- [Como configurar caches e limites?](#como-configurar-caches-e-limites)
+- [Quais são os contratos públicos?](#quais-são-os-contratos-públicos)
+- [Como operar com segurança em workers persistentes?](#como-operar-com-segurança-em-workers-persistentes)
+- [Como reproduzir os benchmarks?](#como-reproduzir-os-benchmarks)
+- [Como executar os quality gates?](#como-executar-os-quality-gates)
+- [Onde encontro o guia operacional?](#onde-encontro-o-guia-operacional)
+- [Quais são as limitações conhecidas?](#quais-são-as-limitações-conhecidas)
+- [Qual é a licença?](#qual-é-a-licença)
+
+## Por que usar o SwiftRouter?
+
+- Trie com ramos literais, sufixados e genéricos, com precedência determinística.
+- `staticMap` para rotas sem parâmetros e cache de matching com limite explícito.
+- Pipelines de middleware compiladas por identidade estável da rota (`routeId`).
+- API nativa `RequestContext`/`Response`, sem conversão PSR no hot path.
+- Adaptação explícita para middleware PSR-15 quando uma rota realmente a utiliza.
+
+## Como instalar e quais versões são suportadas?
+
+Requisitos oficiais:
+
+- PHP `^8.4` — validado no projeto com PHP 8.4, 8.5 e 8.6;
+- `psr/http-message` `^1.1 || ^2.0`;
+- `psr/http-server-handler` `^1.0`;
+- `psr/http-server-middleware` `^1.0`;
+- `laminas/laminas-diactoros` `^3.5`.
 
 ```bash
 composer require omegaalfa/swiftrouter
 ```
+
+O autoload PSR-4 público é `Omegaalfa\\SwiftRouter\\` → `src/`.
+
+## Como executar o primeiro dispatch?
+
+O exemplo abaixo é completo e usa apenas a API nativa:
+
+```php
+<?php
+declare(strict_types=1);
+
+require __DIR__ . '/vendor/autoload.php';
+
+use Omegaalfa\SwiftRouter\Router\RequestContext;
+use Omegaalfa\SwiftRouter\Router\Response;
+use Omegaalfa\SwiftRouter\Router\SwiftRouter;
+
+$router = new SwiftRouter();
+$router->get('/hello/:name', static function (RequestContext $context, Response $response): Response {
+    return $response->withBody(['hello' => $context->params['name']]);
+});
+
+$response = $router->dispatch('GET', '/hello/world');
+echo json_encode($response->body, JSON_THROW_ON_ERROR), PHP_EOL;
+```
+
+Handlers podem receber `(RequestContext, Response)`, somente `RequestContext`,
+ou nenhum argumento, desde que retornem uma `Response` ou um valor convertido
+automaticamente em `Response`.
+
+## Como registrar rotas?
+
+### Métodos HTTP fluentes
+
+Todos os helpers retornam `self` e delegam ao mesmo `addRoute()`:
+
+| Método | Assinatura | Registro |
+|---|---|---|
+| `get` | `get(string $path, callable|array $handler, array $middlewares = []): self` | `GET` |
+| `post` | `post(string $path, callable|array $handler, array $middlewares = []): self` | `POST` |
+| `put` | `put(string $path, callable|array $handler, array $middlewares = []): self` | `PUT` |
+| `delete` | `delete(string $path, callable|array $handler, array $middlewares = []): self` | `DELETE` |
+| `patch` | `patch(string $path, callable|array $handler, array $middlewares = []): self` | `PATCH` |
+| `head` | `head(string $path, callable|array $handler, array $middlewares = []): self` | `HEAD` explícito |
+| `options` | `options(string $path, callable|array $handler, array $middlewares = []): self` | `OPTIONS` explícito |
+| `match` | `match(string|array $methods, string $path, callable|array $handler, array $middlewares = []): self` | Um ou vários métodos |
+| `any` | `any(string $path, callable|array $handler, array $middlewares = []): self` | Todos os métodos de `HttpMethod` |
+| `route` | `route(string|array $methods, string $path, callable|array $handler, array $middlewares = []): self` | Alias de `match` |
+
+`match()` valida todos os métodos antes de registrar o primeiro. Métodos
+repetidos são deduplicados. `CONNECT` e `TRACE` não existem no enum
+`HttpMethod` e são rejeitados pelo Core.
+
+```php
+<?php
+declare(strict_types=1);
+
+require __DIR__ . '/vendor/autoload.php';
+
+use Omegaalfa\SwiftRouter\Router\Response;
+use Omegaalfa\SwiftRouter\Router\SwiftRouter;
+
+$handler = static fn (): Response => new Response('ok');
+$router = new SwiftRouter();
+
+$router
+    ->get('/health', $handler)
+    ->head('/health', $handler)
+    ->options('/health', $handler)
+    ->match(['POST', 'PUT'], '/users', $handler)
+    ->route('PATCH', '/users/:id', $handler)
+    ->any('/fallback', $handler);
+```
+
+O registro duplicado da mesma combinação método/caminho mantém a política
+compatível de último handler vencedor.
 
 ```php
 <?php
@@ -23,190 +147,395 @@ require __DIR__ . '/vendor/autoload.php';
 use Omegaalfa\SwiftRouter\Router\SwiftRouter;
 
 $router = new SwiftRouter();
-$router->get('/users/:id', static function ($context, $response) {
-    return $response->withBody(['id' => $context->params['id']]);
-});
+$router->get('/same', static fn (): string => 'first');
+$router->get('/same', static fn (): string => 'last');
 
-$response = $router->dispatch('GET', '/users/42');
-var_dump($response->statusCode, $response->body);
+echo $router->dispatch('GET', '/same')->body, PHP_EOL;
 ```
 
-## Como registrar rotas e grupos?
+### Registro genérico
 
-`SwiftRouter` fornece `get()`, `post()`, `put()`, `delete()` e `patch()`. Para outros métodos, use `addRoute()`.
-
-Também há helpers fluentes para os métodos e combinações suportados pelo Core:
+`addRoute()` é o ponto comum para métodos suportados:
 
 ```php
-$router->head('/health', $handler);
-$router->options('/health', $handler);
-$router->match(['GET', 'POST'], '/users', $handler);
-$router->route('PUT', '/users/:id', $handler);
-$router->any('/fallback', $handler); // todos os métodos de HttpMethod
+<?php
+declare(strict_types=1);
+
+require __DIR__ . '/vendor/autoload.php';
+
+use Omegaalfa\SwiftRouter\Router\Response;
+use Omegaalfa\SwiftRouter\Router\SwiftRouter;
+
+$router = new SwiftRouter();
+$router->addRoute('GET', '/reports/:name.json', static fn (): Response => new Response('json'));
 ```
 
-`match()` valida todos os métodos antes de registrar qualquer rota. Métodos
-`CONNECT` e `TRACE` não são expostos porque não fazem parte do enum
-`HttpMethod` nem do matching do Core. Métodos repetidos na lista são
-deduplicados; como em `addRoute()`, um registro posterior da mesma combinação
-de método e caminho substitui o handler anterior.
+## Como funcionam parâmetros, sufixos e precedência?
 
-```php
-$router->get('/users/:userId/orders/:orderId', $handler);
-$router->post('/users', $handler);
-$router->addRoute('OPTIONS', '/health', $handler);
+Um placeholder é escrito como `:nome`. Sufixos literais podem ser anexados,
+por exemplo `:name.json`. Os ramos são armazenados separadamente por sufixo e
+avaliados nesta ordem:
 
-$router->group('/api/v1', function (SwiftRouter $router): void {
-    $router->get('/users/:id', $handler);
-}, [$authMiddleware]);
+```mermaid
+flowchart LR
+    A[segmento recebido] --> B{literal completo?}
+    B -- sim --> C[rota literal]
+    B -- não --> D{placeholder com sufixo?}
+    D -- sim --> E[rota sufixada]
+    D -- não --> F{placeholder genérico?}
+    F -- sim --> G[rota genérica]
+    F -- não --> H[sem match]
 ```
 
-Parâmetros ficam em `$context->params`. Grupos adicionam prefixo e middleware às rotas do callback e podem ser aninhados. Middlewares globais são registrados com `use()`; os da rota são o terceiro argumento dos métodos HTTP.
+Se um ramo literal falhar mais adiante, a Trie tenta o ramo paramétrico sem
+reutilizar parâmetros da tentativa anterior. A ordem de registro não altera a
+precedência. Valores vazios, como `/files/.json` para `:name.json`, não
+satisfazem o placeholder. O valor capturado é disponibilizado em
+`$context->params` com o nome registrado no terminal vencedor.
+
+Canonicalização remove barras duplicadas e trailing slash, exceto na raiz.
+Percent-encoding é mantido no caminho/valor capturado; sequências decodificadas
+que introduzam `..` ou barra invertida são rejeitadas para impedir traversal.
+
+## Como usar grupos e controllers?
+
+`group(string $prefix, callable $callback, array $middlewares = []): void`
+aplica prefixo e middlewares durante o callback. O estado anterior é restaurado
+mesmo quando o callback lança exceção.
 
 ```php
-$router->use($loggingMiddleware);
-$router->get('/admin', $handler, [$authorizationMiddleware]);
-```
+<?php
+declare(strict_types=1);
 
-A ordem é: globais, grupos externos para internos, middlewares da rota e handler.
+require __DIR__ . '/vendor/autoload.php';
 
-## Como executar uma requisição e construir a resposta?
-
-```php
-$response = $router->dispatch(
-    $_SERVER['REQUEST_METHOD'],
-    parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/',
-    ['request_id' => 'abc']
-);
-
-http_response_code($response->statusCode);
-foreach ($response->headers as $name => $value) {
-    header($name . ': ' . $value);
-}
-echo is_string($response->body)
-    ? $response->body
-    : json_encode($response->body, JSON_THROW_ON_ERROR);
-```
-
-`RequestContext` contém `method`, `path`, `params` e dados (`set()`, `get()`, `has()`). `Response` contém `body`, `statusCode` e `headers`; seus métodos `with*()` retornam uma cópia.
-
-O caminho é normalizado para matching: barras repetidas e trailing slash não alteram a rota. Percent-encoding é decodificado durante a normalização; parâmetros chegam decodificados. Sequências codificadas que resultem em `..` ou barras invertidas são rejeitadas. `findRoute()` consulta sem executar o handler.
-
-`dispatch()` lança `RuntimeException` para rota inexistente e `InvalidArgumentException` para método inválido. `HEAD` usa uma rota `HEAD` explícita antes de recorrer à rota `GET` e remove o corpo. `OPTIONS` responde com os métodos permitidos para recursos existentes. Um método não permitido retorna `405` com `Allow`.
-
-## Como adicionar middleware nativo ou PSR-15?
-
-```php
-use Omegaalfa\SwiftRouter\Interfaces\MiddlewareInterface;
 use Omegaalfa\SwiftRouter\Router\RequestContext;
 use Omegaalfa\SwiftRouter\Router\Response;
+use Omegaalfa\SwiftRouter\Router\SwiftRouter;
 
-final class AuthMiddleware implements MiddlewareInterface
+final class UserController
 {
-    public function process(RequestContext $context, callable $next): Response
+    public function show(RequestContext $context, Response $response): Response
     {
-        if ($context->get('authenticated') !== true) {
-            return (new Response())->withStatus(401);
-        }
-        return $next($context);
+        return $response->withBody(['id' => $context->params['id']]);
     }
 }
+
+$router = new SwiftRouter();
+$router->group('/api/v1', static function (SwiftRouter $router): void {
+    $router->get('/users/:id', [UserController::class, 'show']);
+});
+
+$response = $router->dispatch('GET', '/api/v1/users/42');
+echo json_encode($response->body, JSON_THROW_ON_ERROR), PHP_EOL;
 ```
 
-Callable middlewares também são aceitos por `use()`. O middleware nativo usa `RequestContext`/`Response`; ao usar PSR-15, a aplicação deve adaptar mensagens PSR-7 conforme necessário.
+Handlers em array exigem `[ControllerClass, method]`. A classe deve existir e,
+quando `allowedNamespaces` é configurado no construtor, estar em um namespace
+permitido. O método é validado no momento da execução do handler.
 
-## Como funciona a arquitetura e o caminho de performance?
+## Como compor middlewares?
 
-```text
-request -> normalização -> staticMap / routeCache / tree
-        -> RequestContext -> middleware -> handler -> Response
+### Middlewares nativos
+
+Todos implementam `MiddlewareInterface::process(RequestContext $context,
+callable $next): Response`:
+
+| Middleware | Contrato |
+|---|---|
+| `AuthMiddleware` | Token esperado explícito; retorna `401` sem credencial válida. |
+| `CorsMiddleware` | Métodos e origens configuráveis; adiciona headers CORS. |
+| `JsonMiddleware` | Converte body array em JSON; falha de encoding retorna `500` genérico. |
+| `RateLimitMiddleware` | Janela fixa em segundos, limite por bucket e retenção limitada. |
+| `ResponseWrapperMiddleware` | Envolve respostas em `{success,data/error,timestamp}`. |
+| `TimerMiddleware` | Adiciona `X-Response-Time` usando relógio monotônico. |
+| `ValidationMiddleware` | Regras `required` e `numeric` para parâmetros. |
+
+Construtores com configuração explícita:
+
+| Classe | Assinatura |
+|---|---|
+| `AuthMiddleware` | `__construct(string $expectedToken)` |
+| `CorsMiddleware` | `__construct(array $allowedMethods = ['GET','POST','PUT','DELETE'], string|array $allowedOrigins = '*')` |
+| `RateLimitMiddleware` | `__construct(int $maxRequests = 3, int $window = 10, int $maxBuckets = 1024)` |
+| `ValidationMiddleware` | `__construct(array $rules)` |
+
+```php
+<?php
+declare(strict_types=1);
+
+require __DIR__ . '/vendor/autoload.php';
+
+use Omegaalfa\SwiftRouter\Middleware\AuthMiddleware;
+use Omegaalfa\SwiftRouter\Middleware\JsonMiddleware;
+use Omegaalfa\SwiftRouter\Middleware\RateLimitMiddleware;
+use Omegaalfa\SwiftRouter\Router\Response;
+use Omegaalfa\SwiftRouter\Router\SwiftRouter;
+
+$token = getenv('APP_AUTH_TOKEN');
+if (!is_string($token) || $token === '') {
+    throw new RuntimeException('APP_AUTH_TOKEN is required');
+}
+
+$router = new SwiftRouter();
+$router->use(new AuthMiddleware($token));
+$router->use(new JsonMiddleware());
+$router->get('/private', static fn (): Response => new Response(['ok' => true]), [
+    new RateLimitMiddleware(maxRequests: 30, window: 60, maxBuckets: 2048),
+]);
+
+$response = $router->dispatch('GET', '/private', ['token' => $token, 'ip' => '203.0.113.10']);
+echo json_encode($response->body, JSON_THROW_ON_ERROR), PHP_EOL;
 ```
 
-`staticMap` atende rotas sem parâmetros. A Tree/Trie atende matching dinâmico e `routeCache` acelera URLs repetidas. Há fallback static → dynamic quando o ramo estático não completa o matching. A adição de rotas invalida o cache dinâmico. `dispatch()` possui fast-path para zero middleware, reduz trabalho na composição e mantém pipelines reutilizadas em cache interno limitado. Esses detalhes são implementação, não contrato público.
+Middlewares globais são adicionados com `use()`. Middlewares de grupo vêm
+depois dos globais; os da rota vêm por último. Pipelines são compiladas por
+`routeId` e invalidadas quando rotas, middlewares ou limites mudam.
+
+## Como usar PSR-7 e PSR-15?
+
+O caminho nativo não cria objetos PSR. Quando uma rota contém um middleware
+PSR-15, o adaptador cria uma `Laminas\Diactoros\ServerRequest` somente naquele
+limite. O terceiro argumento de `dispatch()` pode fornecer:
+
+| Chave em `$initialData` | Dados PSR-7 preservados |
+|---|---|
+| `headers` | Headers string ou lista de strings |
+| `query` | Query params |
+| `body` | String, resource ou `StreamInterface` |
+| `parsed_body` / `body_params` | Corpo desserializado |
+| `cookies` | Cookies |
+| `server` | Server params |
+| `attributes` | Atributos adicionais; parâmetros da rota também viram atributos |
+| `psr_request` | Uma `ServerRequestInterface` já construída |
+
+Alterações imutáveis no request propagam-se para o próximo middleware PSR-15.
+A resposta PSR é convertida para a `Response` nativa no retorno da cadeia.
+
+## Como interpretar RequestContext e Response?
+
+### `RequestContext`
+
+```php
+<?php
+declare(strict_types=1);
+
+require __DIR__ . '/vendor/autoload.php';
+
+use Omegaalfa\SwiftRouter\Router\RequestContext;
+
+$context = new RequestContext('GET', '/users/42', ['id' => '42'], ['trace_id' => 'abc']);
+$context->set('authenticated', true);
+
+var_dump($context->method, $context->path, $context->params);
+var_dump($context->get('trace_id'), $context->has('authenticated'));
+```
+
+API: `__construct(string $method, string $path, array $params = [], array
+$data = [])`, `set(string $key, mixed $value): void`, `get(string $key, mixed
+$default = null): mixed` e `has(string $key): bool`.
+
+### `Response`
+
+`Response` é mutável apenas por cópia: `withBody(mixed $body): self`,
+`withStatus(int $code): self`, `withHeader(string $name, string $value): self`
+e `getHeaders(): array`.
+
+```php
+<?php
+declare(strict_types=1);
+
+require __DIR__ . '/vendor/autoload.php';
+
+use Omegaalfa\SwiftRouter\Router\Response;
+
+$response = (new Response(['ok' => true]))
+    ->withStatus(201)
+    ->withHeader('Content-Type', 'application/json');
+
+var_dump($response->statusCode, $response->getHeaders());
+```
+
+### Tratamento de exceções
+
+- Método HTTP inválido: `InvalidArgumentException`.
+- Rota inexistente: `RuntimeException`; a mensagem não deve ser exposta
+  diretamente ao cliente.
+- Recurso existente com método não permitido: `405` com `Allow`.
+- Exceção em middleware: resposta nativa `500` genérica.
+- Handler array inválido, controller ausente, path traversal ou limites
+  inválidos: `InvalidArgumentException`.
+
+## Como tratar HEAD, OPTIONS, 404, 405 e Allow?
+
+- `HEAD` explícito tem precedência sobre o fallback de `GET`; o body é removido.
+- `OPTIONS` para um recurso existente retorna `204` e `Allow`.
+- `OPTIONS` explícito continua sendo uma rota normal quando registrado.
+- Método não permitido em recurso existente retorna `405` e `Allow`.
+- Caminho inexistente lança `RuntimeException` (`404` deve ser mapeado pela
+  aplicação emissora).
+
+## Como configurar caches e limites?
+
+### Cache de matching
+
+O cache de rotas usa CLOCK e tem limite padrão de 2.048 entradas. O limite é
+alterado por `setCacheLimit(int $limit): void`; `0` desabilita a admissão e
+valores negativos são rejeitados. A inserção de rota, `clearCache()`, alteração
+de limites e configurações derivadas invalidam o cache.
+
+### Cache de pipelines
+
+Pipelines compiladas são indexadas por `routeId`, não pela URL concreta ou pelo
+valor dos parâmetros. A capacidade é limitada a 256 entradas e a expulsão usa
+CLOCK com segunda chance. `use()`, `addRoute()`, `clearCache()`,
+`setCacheLimit()` e `setMaxParamLength()` invalidam as pipelines.
+
+### API de cache e estatísticas
+
+| Método | Assinatura | Efeito |
+|---|---|---|
+| `getStats` | `getStats(): array` | Retorna `static_routes`, `cached_routes`, `cache_limit` e `global_middlewares`. |
+| `clearCache` | `clearCache(): void` | Remove matching cache e pipelines compiladas. |
+| `setCacheLimit` | `setCacheLimit(int $limit): void` | Define limite de matching; `0` desabilita. |
+| `setMaxParamLength` | `setMaxParamLength(int $length): void` | Define limite de parâmetro; mínimo `1`. |
+
+```php
+<?php
+declare(strict_types=1);
+
+require __DIR__ . '/vendor/autoload.php';
+
+use Omegaalfa\SwiftRouter\Router\SwiftRouter;
+
+$router = new SwiftRouter();
+$router->setCacheLimit(512);
+$router->setMaxParamLength(255);
+$router->get('/users/:id', static fn (): string => 'ok');
+$router->findRoute('GET', '/users/42');
+
+var_dump($router->getStats());
+$router->clearCache();
+```
+
+## Quais são os contratos públicos?
+
+### `SwiftRouter` e `TreeRouter`
+
+| Método | Retorno | Observação |
+|---|---|---|
+| `__construct(array $allowedNamespaces = [])` | `void` | Configura namespaces permitidos para controllers. |
+| `use(callable|MiddlewareInterface $middleware)` | `self` | Adiciona middleware global. |
+| `group(string $prefix, callable $callback, array $middlewares = [])` | `void` | Prefixo e middlewares temporários. |
+| `addRoute(string $method, string $path, callable|array $handler, array $middlewares = [])` | `void` | Registro comum da Trie. |
+| `dispatch(string $method, string $path, array $initialData = [])` | `Response` | Executa matching, pipeline e handler. |
+| `findRoute(string $method, string $path)` | `?array` | Consulta sem executar handler. |
+| `setAllowedNamespaces(array $namespaces): void` | `void` | Atualiza allowlist de controllers. |
+
+### `HttpMethod`
+
+O enum contém `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `OPTIONS` e `HEAD`.
+`fromString(string $method): self` normaliza e valida; `isValid(string $method):
+bool` consulta sem lançar; `values(): list<string>` retorna todos os valores.
+
+### `MiddlewareInterface`
+
+`process(RequestContext $context, callable $next): Response` é o contrato dos
+middlewares nativos. Callables simples também são aceitos por `use()` e nas
+rotas.
+
+## Como operar com segurança em workers persistentes?
+
+O objeto router pode permanecer residente em um worker, mas cada `dispatch()`
+cria um `RequestContext` novo. Não armazene dados de uma requisição em
+propriedades globais ou estáticas de handlers/middlewares.
+
+Os caches são limitados e invalidados explicitamente. Controllers devem usar
+`setAllowedNamespaces()`, handlers perigosos como `system`, `exec`, `eval` e
+equivalentes são rejeitados, e tokens de autenticação devem vir da configuração
+do ambiente — nunca de um valor fixo no código.
 
 ## Como reproduzir os benchmarks?
 
-- `benchmarks/router.php`: matching/dispatch em CLI.
-- `benchmarks/hot_path.php`: microbenchmark de componentes do hot path.
-- `benchmarks/competitors/`: arena isolada de comparação entre routers.
-- `benchmarks/experiments/`: experimentos internos de hipóteses de otimização.
-- `benchmarks/sanity-http/`: scripts de sanity checks HTTP.
-- `benchmarks/http/`: HTTP end-to-end com FrankenPHP classic/worker, isolamento e carga com `oha`.
+### Runner S3 — matching, dispatch e cache
 
-Microbenchmarks CLI medem operações PHP em processo e não substituem HTTP end-to-end, que inclui servidor, cliente, conexões e lifecycle HTTP. Resultados variam conforme CPU, PHP, OPcache/JIT, sistema operacional, containerização e servidor HTTP.
+O runner mede mediana, p95, p99, média e memória em processos PHP. O corpus
+usa 10, 100, 1.000 e 10.000 rotas, com matching estático, cache hit/miss,
+dispatch nativo, middleware e taxas de acerto de cache.
 
-A comparação S4 reproduzível está em
-[`docs/benchmarks/COMPETITIVE_BENCHMARK_REPORT.md`](docs/benchmarks/COMPETITIVE_BENCHMARK_REPORT.md).
-Ela separa matching, bootstrap, memória e HTTP e documenta as diferenças de
-contrato entre os routers. Para executar uma amostra curta:
+```bash
+php docs/benchmarks/s3/benchmark.php 1000 300 40
+```
+
+### Arena competitiva
 
 ```bash
 php benchmarks/competitors/benchmark.php 100 10000 3 swiftrouter
 ```
 
-O adapter Wajha só é habilitado quando `chani/wajha` está disponível no
-autoload da arena; a ausência dessa dependência não impede os demais resultados.
-O checkout local de `omegaalfa/functional-router` não é incluído na tabela
-quando não há adapter semanticamente equivalente.
+Resultados persistidos:
 
-## Como validar PHP 8.4, 8.5 e workers FrankenPHP?
+- [`docs/benchmarks/COMPETITIVE_BENCHMARK_REPORT.md`](docs/benchmarks/COMPETITIVE_BENCHMARK_REPORT.md)
+- [`docs/benchmarks/s3/results.json`](docs/benchmarks/s3/results.json)
+- [`docs/benchmarks/s4/claude-remediation.md`](docs/benchmarks/s4/claude-remediation.md)
 
-Docker é opcional para usar a biblioteca. O Compose fornece PHP 8.4 e PHP 8.5 opcional:
+### Resultados CLI verificados
 
-```bash
-docker compose config
-docker compose --profile tools run --rm composer install
-docker compose --profile tools run --rm php84-cli -v
-docker compose up -d frankenphp84-classic frankenphp84-worker
-```
+Ambiente S4: PHP 8.6.0, Xdebug desligado, cinco rodadas, API direta; mediana
+em ns/op. p95/p99 por requisição não foram inferidos da média.
 
-Classic inicializa o router conforme o lifecycle clássico. Worker mantém router e rotas residentes entre requests; estado específico de cada request deve ficar no contexto. O script de isolamento verifica que esse estado não vaza.
+| Rotas | Estático | Dinâmico warm | Bootstrap |
+|---:|---:|---:|---:|
+| 10 | 389,53 | 486,43 | 854.610 |
+| 100 | 393,81 | 479,10 | 959.129 |
+| 1.000 | 385,76 | 479,93 | 2.621.141 |
+| 10.000 | 385,71 | 453,20 | 21.081.385 |
 
-```bash
-php benchmarks/http/isolation.php http://127.0.0.1:8080
-php benchmarks/http/isolation.php http://127.0.0.1:8081
-php benchmarks/http/benchmark.php http://127.0.0.1:8080 2000 200 /bench/users/42
-php benchmarks/http/benchmark.php http://127.0.0.1:8081 2000 200 /bench/users/42
-benchmarks/http/load.sh http://127.0.0.1:8081 /bench/users/42 32 30s 5s
-```
+O HTTP persistido usa um sanity server TCP sequencial e `wrk`; os resultados
+estáticos ficaram em 16.488–16.862 req/s e os dinâmicos em 16.467–16.577
+req/s. Esses números não certificam FrankenPHP, PHP-FPM ou workers persistentes
+reais. `omegaalfa/functional-router` permanece N/A na tabela competitiva porque
+seu contrato funcional não é equivalente ao adapter direto; Wajha só é incluído
+quando seu autoload está disponível na arena.
 
-`benchmark.php` é serial e usa o HTTP stream wrapper. `load.sh` usa `oha` em container separado, com keep-alive e concorrência configurável.
-
-```bash
-docker compose --profile php85 up -d frankenphp85-classic frankenphp85-worker
-docker compose --profile tools run --rm php85-cli -v
-```
-
-## Como executar os testes e quality gates?
+## Como executar os quality gates?
 
 ```bash
 composer install
 composer test
+composer test:coverage
 composer stan
+composer lint
 composer cs
+composer validate --strict
+composer check-platform-reqs
+composer audit
 composer quality
 ```
 
-PHPUnit cobre matching, parâmetros, métodos HTTP, grupos, middleware, trailing slash, encoding, fallback, invalidação do cache e a fachada fluente. A suíte inclui regressões específicas de dispatch da pipeline, matching e route cache. PHPStan verifica `src/` e `tests/`. Docker/FrankenPHP é usado adicionalmente para HTTP e isolamento do worker.
-
-Para cobertura e mutation testing:
+Mutation testing é separado e não é necessário para o uso da biblioteca:
 
 ```bash
-composer test:coverage
-composer infection
+composer infection:gate
 ```
 
-`composer infection:gate` aplica os limiares MSI configurados para a release.
+## Onde encontro o guia operacional?
 
-## Como interpretar a metodologia de benchmarking?
+O [guia operacional](docs/USAGE.md) detalha o ciclo de dispatch, a adaptação
+PSR-7/PSR-15, fronteiras de invalidação, emissão HTTP e recomendações para
+workers persistentes.
 
-Benchmarks competitivos ficam isolados das dependências principais. Workloads são reproduzíveis e alterações de performance devem preservar corretude. Microbenchmarks não equivalem a performance HTTP end-to-end; resultados dependem do ambiente.
+## Quais são as limitações conhecidas?
+
+- `CONNECT` e `TRACE` não são suportados pelo Core.
+- A resposta nativa representa headers como strings; a adaptação PSR-15
+  converte a mensagem PSR-7 no limite da cadeia.
+- O benchmark HTTP publicado é um sanity server sequencial, não uma certificação
+  de throughput de produção.
+- A validação de release documentada permanece **NO-GO** enquanto Covered MSI
+  do Infection estiver abaixo de 90%; isso não altera os contratos de execução
+  da biblioteca.
 
 ## Qual é a licença?
 
-MIT.
-## A release está pronta para uso?
-
-Os benchmarks competitivos e a metodologia de release estão em
-`docs/benchmarks/COMPETITIVE_BENCHMARK_REPORT.md`. A validação S4 atual é
-**NO-GO** enquanto o Covered MSI do Infection permanecer abaixo de 90%.
+SwiftRouter é distribuído sob a licença [MIT](LICENSE).

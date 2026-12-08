@@ -27,6 +27,9 @@ class TreeNode
 
     public ?string $paramSuffix = null;
 
+    /** @var array<string, TreeNode> Ramos paramétricos indexados pelo sufixo. */
+    public array $paramChildren = [];
+
     /** @var bool */
     public bool $isEndOfRoute = false;
 

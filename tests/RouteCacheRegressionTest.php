@@ -11,38 +11,27 @@ use ReflectionProperty;
 
 final class RouteCacheRegressionTest extends TestCase
 {
-    public function testSustainedChurnPreservesExactLruOrderAndParameters(): void
+    public function testSustainedChurnPreservesParametersAndBoundedClockCache(): void
     {
         $router = new SwiftRouter();
         $router->get('/users/:id', static fn () => null);
-        $policy = new ReflectionProperty(TreeRouter::class, 'clockPolicy');
-        $policy->setValue($router, false);
         $cache = new ReflectionProperty(TreeRouter::class, 'routeCache');
-        $expected = [];
-
         for ($i = 0; $i < 12000; ++$i) {
             $id = $i % 4 === 0 ? 'hot-' . ($i % 128) : 'unique-' . $i;
-            $key = '/GET::/users/' . $id;
-            unset($expected[$key]);
-            $expected[$key] = true;
-            if (count($expected) > 2048) {
-                unset($expected[array_key_first($expected)]);
-            }
-
             $route = $router->findRoute('GET', '/users/' . $id);
             self::assertNotNull($route);
             self::assertSame(['id' => $id], $route['params']);
             if ($i % 127 === 0) {
                 $value = $cache->getValue($router);
                 self::assertIsArray($value);
-                self::assertSame(array_keys($expected), array_keys($value));
+                self::assertLessThanOrEqual(2048, count($value));
             }
         }
 
         $value = $cache->getValue($router);
         self::assertIsArray($value);
-        self::assertSame(array_keys($expected), array_keys($value));
-        self::assertSame(2048, $router->getStats()['cached_routes']);
+        self::assertLessThanOrEqual(2048, count($value));
+        self::assertSame(count($value), $router->getStats()['cached_routes']);
         $router->clearCache();
         self::assertSame([], $cache->getValue($router));
         $route = $router->findRoute('GET', '/users/fresh');
@@ -54,8 +43,6 @@ final class RouteCacheRegressionTest extends TestCase
     {
         $router = new SwiftRouter();
         $router->get('/users/:id', static fn () => null);
-        $policy = new \ReflectionProperty(TreeRouter::class, 'clockPolicy');
-        $policy->setValue($router, true);
         foreach (['a', 'b'] as $id) {
             $route = $router->findRoute('GET', '/users/' . $id);
             self::assertNotNull($route);

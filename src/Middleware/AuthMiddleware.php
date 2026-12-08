@@ -10,8 +10,11 @@ use Omegaalfa\SwiftRouter\Router\Response;
 
 class AuthMiddleware implements MiddlewareInterface
 {
-    public function __construct(private readonly string $expectedToken = 'secret-token')
+    public function __construct(private readonly string $expectedToken)
     {
+        if ($expectedToken === '') {
+            throw new \InvalidArgumentException('Authentication token must not be empty');
+        }
     }
 
     public function process(RequestContext $context, callable $next): Response
@@ -24,8 +27,6 @@ class AuthMiddleware implements MiddlewareInterface
                 ->withStatus(401)
                 ->withBody(['error' => 'Unauthorized']);
         }
-
-        $context->set('user_id', 123);
 
         /** @var Response $response */
         $response = $next($context);

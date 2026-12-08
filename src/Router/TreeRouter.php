@@ -9,8 +9,10 @@ use Omegaalfa\SwiftRouter\Interfaces\MiddlewareInterface;
 use Psr\Http\Server\MiddlewareInterface as PsrMiddlewareInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Message\StreamInterface;
 use Laminas\Diactoros\Response as DiactorosResponse;
 use Laminas\Diactoros\ServerRequest;
+use Laminas\Diactoros\Stream;
 use RuntimeException;
 use Throwable;
 use Closure;
@@ -39,12 +41,6 @@ class TreeRouter
      */
     private int $cacheLimit = 2048;
 
-    private int $cacheEvictions = 0;
-
-    private int $cacheCompactionInterval = 1024;
-
-    /** @var bool Temporary benchmark variant; disabled by default. */
-    private bool $clockPolicy = false;
     /** @var array<string, bool> */
     private array $clockReferences = [];
     /** @var array<int, string|null> */
@@ -76,7 +72,6 @@ class TreeRouter
     {
         $this->root = new TreeNode();
         $this->allowedNamespaces = $allowedNamespaces;
-        $this->clockPolicy = true;
         $this->clockRing = array_fill(0, $this->cacheLimit, null);
     }
 
@@ -125,7 +120,7 @@ class TreeRouter
      * $router->group('/api/v1', function($router) {
      *     $router->get('/users', $handler);      // /api/v1/users
      *     $router->post('/users', $handler);     // /api/v1/users
-     * }, [new AuthMiddleware()]);
+     * }, [new AuthMiddleware($expectedToken)]);
      */
     public function group(string $prefix, callable $callback, array $middlewares = []): void
     {
@@ -177,19 +172,6 @@ class TreeRouter
      */
     public function addRoute(string $method, string $path, callable|array $handler, array $middlewares = []): void
     {
-        // Registration can change both precedence and the selected handler.
-        // Previously cached dynamic matches must not outlive the route table.
-        $this->routeCache = [];
-        $this->clockReferences = [];
-        $this->clockRing = array_fill(0, $this->cacheLimit, null);
-        $this->clockFill = 0;
-        $this->clockHand = 0;
-        $this->compiledRoutePipelines = [];
-        $this->pipelineReferences = [];
-        $this->pipelineRing = array_fill(0, $this->pipelineCapacity, null);
-        $this->pipelineFill = 0;
-        $this->pipelineHand = 0;
-
         // Valida e normaliza o método
         $method = HttpMethod::fromString($method)->value;
 
@@ -204,6 +186,9 @@ class TreeRouter
         // Combina middlewares do grupo com os da rota
         $allMiddlewares = array_merge($this->groupMiddlewares, $middlewares);
         /** @var list<MiddlewareInterface|PsrMiddlewareInterface> $allMiddlewares */
+
+        // A tabela de rotas mudou; nenhum resultado derivado pode sobreviver.
+        $this->clearCache();
 
         // Adiciona método ao caminho para evitar conflitos
         $routePath = $method . '::' . $fullPath;
@@ -235,13 +220,31 @@ class TreeRouter
                 $dot = strpos($placeholder, '.');
                 $name = $dot === false ? $placeholder : substr($placeholder, 0, $dot);
                 $suffix = $dot === false ? null : substr($placeholder, $dot);
-                if ($currentNode->paramChild === null) {
-                    $currentNode->paramChild = new TreeNode();
-                    $currentNode->paramName = $name;
-                    $currentNode->paramSuffix = $suffix;
+                $suffixKey = $suffix ?? '';
+                if (!isset($currentNode->paramChildren[$suffixKey])) {
+                    $currentNode->paramChildren[$suffixKey] = new TreeNode();
                 }
+                $currentNode->paramChild ??= $currentNode->paramChildren[$suffixKey];
+                $currentNode->paramName ??= $name;
+                $currentNode->paramSuffix ??= $suffix;
+                uksort(
+                    $currentNode->paramChildren,
+                    static function (string $left, string $right): int {
+                        if ($left === $right) {
+                            return 0;
+                        }
+                        if ($left === '') {
+                            return 1;
+                        }
+                        if ($right === '') {
+                            return -1;
+                        }
+                        $lengthComparison = strlen($right) <=> strlen($left);
+                        return $lengthComparison !== 0 ? $lengthComparison : $left <=> $right;
+                    },
+                );
                 $parameterNames[] = $name;
-                $currentNode = $currentNode->paramChild;
+                $currentNode = $currentNode->paramChildren[$suffixKey];
                 continue;
             }
 
@@ -420,33 +423,7 @@ class TreeRouter
             return $originalMethod === 'HEAD' ? $response->withBody(null) : $response;
         } elseif ($this->globalMiddlewares === []) {
             $pipelineKey = $route['routeId'];
-            $chain = $this->compiledRoutePipelines[$pipelineKey] ?? null;
-            if ($chain !== null) {
-                $this->pipelineReferences[$pipelineKey] = true;
-            } else {
-                $chain = $this->buildMiddlewarePipeline($handler, $route['middlewares']);
-                if ($this->pipelineFill < $this->pipelineCapacity) {
-                    $slot = $this->pipelineFill++;
-                    $this->pipelineRing[$slot] = $pipelineKey;
-                } else {
-                    while (true) {
-                        $slot = $this->pipelineHand;
-                        $victim = $this->pipelineRing[$slot];
-                        $this->pipelineHand = ($slot + 1) % $this->pipelineCapacity;
-                        if ($victim !== null && !empty($this->pipelineReferences[$victim])) {
-                            $this->pipelineReferences[$victim] = false;
-                            continue;
-                        }
-                        if ($victim !== null) {
-                            unset($this->compiledRoutePipelines[$victim], $this->pipelineReferences[$victim]);
-                        }
-                        $this->pipelineRing[$slot] = $pipelineKey;
-                        break;
-                    }
-                }
-                $this->compiledRoutePipelines[$pipelineKey] = $chain;
-                $this->pipelineReferences[$pipelineKey] = false;
-            }
+            $chain = $this->getOrBuildPipeline($pipelineKey, $handler, $route['middlewares']);
             /** @var Response $response */
             $response = $chain($context);
             return $originalMethod === 'HEAD' ? $response->withBody(null) : $response;
@@ -465,7 +442,7 @@ class TreeRouter
         // Constrói a cadeia de middlewares (de trás para frente)
         /** @var list<MiddlewareInterface|PsrMiddlewareInterface> $allMiddlewares */
         $allMiddlewares = array_values($allMiddlewares);
-        $chain = $this->buildMiddlewarePipeline($handler, $allMiddlewares);
+        $chain = $this->getOrBuildPipeline($route['routeId'], $handler, $allMiddlewares);
 
         /** @var Response $response */
         $response = $chain($context);
@@ -527,12 +504,7 @@ class TreeRouter
         // cache
         if (isset($this->routeCache[$normalized])) {
             $entry = $this->routeCache[$normalized];
-            if ($this->clockPolicy) {
-                $this->clockReferences[$normalized] = true;
-                return $entry;
-            }
-            unset($this->routeCache[$normalized]);
-            $this->routeCache[$normalized] = $entry;
+            $this->clockReferences[$normalized] = true;
             return $entry;
         }
 
@@ -543,27 +515,7 @@ class TreeRouter
 
         if ($result !== null) {
 
-            // store in cache
-            if ($this->clockPolicy) {
-                $this->clockInsert($normalized, $result);
-            } else {
-                $this->routeCache[$normalized] = $result;
-            }
-            if (!$this->clockPolicy && count($this->routeCache) > $this->cacheLimit) {
-                reset($this->routeCache);
-                /** @var string|null $k */
-                $k = key($this->routeCache);
-                if ($k !== null) {
-                    unset($this->routeCache[$k]);
-                }
-
-                // Rebuild occasionally to discard deleted array slots without
-                // changing the entries or their least-recently-used order.
-                if ($this->cacheLimit >= 256 && ++$this->cacheEvictions >= $this->cacheCompactionInterval) {
-                    $this->routeCache = array_slice($this->routeCache, 0, null, true);
-                    $this->cacheEvictions = 0;
-                }
-            }
+            $this->clockInsert($normalized, $result);
 
             return $result;
         }
@@ -613,54 +565,51 @@ class TreeRouter
      */
     private function matchNode(TreeNode $node, array $parts, int $index, array $params): ?array
     {
-        $count = count($parts);
-        while ($index < $count) {
-            $segment = $parts[$index];
-            if (isset($node->children[$segment])) {
-                // Only a competing parameter branch needs a fallback frame.
-                if ($node->paramChild === null) {
-                    $node = $node->children[$segment];
-                    ++$index;
-                    continue;
-                }
-
-                $result = $this->matchNode($node->children[$segment], $parts, $index + 1, $params);
-                if ($result !== null) {
-                    return $result;
-                }
-            }
-
-            if ($node->paramChild === null) {
+        if ($index >= count($parts)) {
+            if (!$node->isEndOfRoute || $node->handler === null) {
                 return null;
             }
-            $value = $segment;
-            if ($node->paramSuffix !== null) {
-                if (!str_ends_with($value, $node->paramSuffix)) {
-                    return null;
-                }
-                $value = substr($value, 0, -strlen($node->paramSuffix));
-            }
-            if (strlen($value) > $this->maxParamLength) {
-                throw new RuntimeException(
-                    "Route parameter exceeds maximum length of {$this->maxParamLength} characters",
-                );
-            }
-
-            if ($segment === '') {
-                return null;
-            }
-            $params[] = $value;
-            $node = $node->paramChild;
-            ++$index;
-        }
-
-        if ($node->isEndOfRoute && $node->handler !== null) {
             return [
                 'handler' => $node->handler,
                 'middlewares' => $node->middlewares,
                 'params' => $this->mapParameters($node, $params),
                 'routeId' => $node->routeId,
             ];
+        }
+
+        $segment = $parts[$index];
+        if (isset($node->children[$segment])) {
+            $result = $this->matchNode($node->children[$segment], $parts, $index + 1, $params);
+            if ($result !== null) {
+                return $result;
+            }
+        }
+
+        foreach ($node->paramChildren as $suffix => $paramChild) {
+            if ($segment === '') {
+                continue;
+            }
+            $value = $segment;
+            if ($suffix !== '') {
+                if (!str_ends_with($segment, $suffix)) {
+                    continue;
+                }
+                $value = substr($segment, 0, -strlen($suffix));
+                if ($value === '') {
+                    continue;
+                }
+            }
+            if (strlen($value) > $this->maxParamLength) {
+                throw new RuntimeException(
+                    "Route parameter exceeds maximum length of {$this->maxParamLength} characters",
+                );
+            }
+            $nextParams = $params;
+            $nextParams[] = $value;
+            $result = $this->matchNode($paramChild, $parts, $index + 1, $nextParams);
+            if ($result !== null) {
+                return $result;
+            }
         }
 
         return null;
@@ -747,17 +696,14 @@ class TreeRouter
      */
     private function wrapMiddleware(callable|MiddlewareInterface|PsrMiddlewareInterface $middleware, callable $next): callable
     {
-        return static function (RequestContext $context) use ($middleware, $next): Response {
+        return function (RequestContext $context) use ($middleware, $next): Response {
             try {
                 if ($middleware instanceof MiddlewareInterface) {
                     return $middleware->process($context, $next);
                 }
 
                 if ($middleware instanceof PsrMiddlewareInterface) {
-                    $request = new ServerRequest([], [], $context->path, $context->method);
-                    foreach ($context->params as $name => $value) {
-                        $request = $request->withAttribute($name, $value);
-                    }
+                    $request = $this->createPsrRequest($context);
                     $handler = new class ($next, $context) implements \Psr\Http\Server\RequestHandlerInterface {
                         /** @param callable(RequestContext): Response $next */
                         private Closure $next;
@@ -767,6 +713,7 @@ class TreeRouter
                         }
                         public function handle(ServerRequestInterface $request): ResponseInterface
                         {
+                            $this->context->set('__psr_request', $request);
                             /** @var Response $response */
                             $response = ($this->next)($this->context);
                             $psr = new DiactorosResponse();
@@ -807,6 +754,75 @@ class TreeRouter
         };
     }
 
+    /**
+     * Cria a mensagem PSR-7 preservando os dados fornecidos no contexto.
+     *
+     * @param RequestContext $context
+     * @return ServerRequestInterface
+     */
+    private function createPsrRequest(RequestContext $context): ServerRequestInterface
+    {
+        $existing = $context->get('__psr_request', $context->get('psr_request'));
+        if ($existing instanceof ServerRequestInterface) {
+            $request = $existing;
+        } else {
+            $body = $context->get('body', '');
+            if (is_string($body)) {
+                $stream = new Stream('php://temp', 'w+');
+                $stream->write($body);
+                $stream->rewind();
+                $body = $stream;
+            } elseif (!is_resource($body) && !$body instanceof StreamInterface) {
+                $body = new Stream('php://temp', 'w+');
+            }
+            $headersValue = $context->get('headers', []);
+            /** @var array<non-empty-string, string|list<string>> $headers */
+            $headers = [];
+            if (is_array($headersValue)) {
+                foreach ($headersValue as $name => $value) {
+                    if (!is_string($name) || $name === '' || !(is_string($value) || is_array($value))) {
+                        continue;
+                    }
+                    if (is_array($value)) {
+                        if (!array_is_list($value) || array_filter($value, static fn (mixed $item): bool => !is_string($item)) !== []) {
+                            continue;
+                        }
+                        /** @var list<string> $value */
+                    }
+                    $headers[$name] = $value;
+                }
+            }
+            $query = $context->get('query', []);
+            $parsedBody = $context->get('parsed_body', $context->get('body_params'));
+            $cookies = $context->get('cookies', []);
+            $server = $context->get('server', []);
+            $request = new ServerRequest(
+                is_array($server) ? $server : [],
+                [],
+                $context->path,
+                $context->method,
+                $body,
+                $headers,
+                is_array($cookies) ? $cookies : [],
+                is_array($query) ? $query : [],
+                is_array($parsedBody) || is_object($parsedBody) ? $parsedBody : null,
+            );
+        }
+
+        foreach ($context->params as $name => $value) {
+            $request = $request->withAttribute($name, $value);
+        }
+        $attributes = $context->get('attributes', []);
+        if (is_array($attributes)) {
+            foreach ($attributes as $name => $value) {
+                if (is_string($name)) {
+                    $request = $request->withAttribute($name, $value);
+                }
+            }
+        }
+        return $request;
+    }
+
     /** @param array<int, MiddlewareInterface|PsrMiddlewareInterface|callable> $middlewares */
     private function buildMiddlewarePipeline(callable $handler, array $middlewares): callable
     {
@@ -817,6 +833,47 @@ class TreeRouter
         foreach (array_reverse($middlewares) as $middleware) {
             $chain = $this->wrapMiddleware($middleware, $chain);
         }
+        return $chain;
+    }
+
+    /**
+     * Retorna ou admite uma pipeline pela identidade da rota.
+     *
+     * @param int $routeId
+     * @param callable $handler
+     * @param array<int, MiddlewareInterface|PsrMiddlewareInterface|callable> $middlewares
+     * @return callable
+     */
+    private function getOrBuildPipeline(int $routeId, callable $handler, array $middlewares): callable
+    {
+        $chain = $this->compiledRoutePipelines[$routeId] ?? null;
+        if ($chain !== null) {
+            $this->pipelineReferences[$routeId] = true;
+            return $chain;
+        }
+
+        $chain = $this->buildMiddlewarePipeline($handler, $middlewares);
+        if ($this->pipelineFill < $this->pipelineCapacity) {
+            $slot = $this->pipelineFill++;
+            $this->pipelineRing[$slot] = $routeId;
+        } else {
+            while (true) {
+                $slot = $this->pipelineHand;
+                $victim = $this->pipelineRing[$slot];
+                $this->pipelineHand = ($slot + 1) % $this->pipelineCapacity;
+                if ($victim !== null && !empty($this->pipelineReferences[$victim])) {
+                    $this->pipelineReferences[$victim] = false;
+                    continue;
+                }
+                if ($victim !== null) {
+                    unset($this->compiledRoutePipelines[$victim], $this->pipelineReferences[$victim]);
+                }
+                $this->pipelineRing[$slot] = $routeId;
+                break;
+            }
+        }
+        $this->compiledRoutePipelines[$routeId] = $chain;
+        $this->pipelineReferences[$routeId] = false;
         return $chain;
     }
 
@@ -867,14 +924,11 @@ class TreeRouter
             throw new InvalidArgumentException('Cache limit must be zero or greater');
         }
         $this->cacheLimit = $limit;
-        if ($this->clockPolicy) {
-            $this->routeCache = [];
-            $this->clockReferences = [];
-            $this->clockRing = array_fill(0, max(1, $limit), null);
-            $this->clockFill = 0;
-            $this->clockHand = 0;
-        }
-        $this->cacheCompactionInterval = max(256, $limit >> 1);
+        $this->routeCache = [];
+        $this->clockReferences = [];
+        $this->clockRing = array_fill(0, max(1, $limit), null);
+        $this->clockFill = 0;
+        $this->clockHand = 0;
         $this->clearPipelineCaches();
     }
 

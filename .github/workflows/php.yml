@@ -12,14 +12,17 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        php: ["8.4", "8.5", "8.6"]
 
     steps:
       - uses: actions/checkout@v6
 
-      - name: Setup PHP 8.4
+      - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
-          php-version: 8.4
+          php-version: ${{ matrix.php }}
           tools: composer:v2
 
       - name: Cache Composer packages
@@ -34,5 +37,5 @@ jobs:
       - name: Install dependencies
         run: composer install --prefer-dist --no-progress
 
-      - name: Verifica sintaxe de src
-        run: php -l src
+      - name: Quality gates
+        run: composer quality

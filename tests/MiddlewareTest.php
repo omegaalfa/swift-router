@@ -20,7 +20,7 @@ final class MiddlewareTest extends TestCase
 {
     public function testAuthMiddlewareBlocksRequestsWithoutToken(): void
     {
-        $middleware = new AuthMiddleware();
+        $middleware = new AuthMiddleware('secret-token');
         $context = new RequestContext('GET', '/profile');
         $called = false;
 
@@ -40,7 +40,7 @@ final class MiddlewareTest extends TestCase
 
     public function testAuthMiddlewareAllowsValidToken(): void
     {
-        $middleware = new AuthMiddleware();
+        $middleware = new AuthMiddleware('secret-token');
         $context = new RequestContext('GET', '/profile', [], ['token' => 'secret-token']);
         $called = false;
 
@@ -56,12 +56,12 @@ final class MiddlewareTest extends TestCase
         $this->assertTrue($called);
         $this->assertSame(200, $response->statusCode);
         $this->assertSame('ok', $response->body);
-        $this->assertSame(123, $context->get('user_id'));
+        $this->assertFalse($context->has('user_id'));
     }
 
     public function testAuthMiddlewareRejectsInvalidToken(): void
     {
-        $middleware = new AuthMiddleware();
+        $middleware = new AuthMiddleware('secret-token');
         $context = new RequestContext('GET', '/profile', [], ['token' => 'wrong-token']);
         $called = false;
 
@@ -77,6 +77,12 @@ final class MiddlewareTest extends TestCase
         $this->assertFalse($called);
         $this->assertSame(401, $response->statusCode);
         $this->assertSame(['error' => 'Unauthorized'], $response->body);
+    }
+
+    public function testAuthMiddlewareRequiresExplicitNonEmptyCredential(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new AuthMiddleware('');
     }
 
     public function testJsonMiddlewareEncodesArrays(): void
@@ -128,6 +134,24 @@ final class MiddlewareTest extends TestCase
 
         $this->assertSame('*', $response->headers['Access-Control-Allow-Origin']);
         $this->assertSame('GET, POST, PUT, DELETE', $response->headers['Access-Control-Allow-Methods']);
+    }
+
+    public function testCorsMiddlewareUsesConfiguredMethodsAndOrigins(): void
+    {
+        $middleware = new CorsMiddleware(['GET', 'OPTIONS'], ['https://example.test']);
+        $response = $middleware->process(
+            new RequestContext('OPTIONS', '/'),
+            static fn () => new Response('ok')
+        );
+
+        $this->assertSame('GET, OPTIONS', $response->headers['Access-Control-Allow-Methods']);
+        $this->assertSame('https://example.test', $response->headers['Access-Control-Allow-Origin']);
+    }
+
+    public function testCorsMiddlewareRejectsEmptyOriginConfiguration(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new CorsMiddleware(['GET'], []);
     }
 
     public function testTimerMiddlewareAddsDurationHeader(): void
@@ -209,7 +233,7 @@ final class MiddlewareTest extends TestCase
 
     public function testRateLimitMiddlewareBlocksAfterMaxRequests(): void
     {
-        $middleware = new RateLimitMiddleware();
+        $middleware = new RateLimitMiddleware(3, 10);
         $context = new RequestContext('GET', '/limit', [], ['ip' => '10.0.0.1']);
 
         $next = static fn (RequestContext $context) => new Response('ok');
@@ -229,13 +253,10 @@ final class MiddlewareTest extends TestCase
 
     public function testRateLimitMiddlewarePurgesExpiredRequests(): void
     {
-        $middleware = new RateLimitMiddleware();
+        $middleware = new RateLimitMiddleware(3, 3);
         $reflection = new ReflectionClass($middleware);
 
         $requestsProperty = $reflection->getProperty('requests');
-
-        $windowProperty = $reflection->getProperty('window');
-        $windowProperty->setValue($middleware, 3);
 
         $oldTimestamp = time() - 3;
         $requestsProperty->setValue($middleware, [
@@ -255,10 +276,7 @@ final class MiddlewareTest extends TestCase
 
     public function testRateLimitMiddlewareUsesDefaultBucketForNonStringIp(): void
     {
-        $middleware = new RateLimitMiddleware();
-        $reflection = new ReflectionClass($middleware);
-        $maxRequests = $reflection->getProperty('maxRequests');
-        $maxRequests->setValue($middleware, 1);
+        $middleware = new RateLimitMiddleware(1, 10, 2);
         $next = static fn () => new Response('ok');
 
         $first = $middleware->process(new RequestContext('GET', '/', [], ['ip' => 123]), $next);
@@ -266,6 +284,21 @@ final class MiddlewareTest extends TestCase
 
         $this->assertSame(200, $first->statusCode);
         $this->assertSame(429, $second->statusCode);
+    }
+
+    public function testRateLimitMiddlewareBoundsBucketRetention(): void
+    {
+        $middleware = new RateLimitMiddleware(1, 10, 2);
+        $next = static fn () => new Response('ok');
+        foreach (['one', 'two', 'three'] as $ip) {
+            $middleware->process(new RequestContext('GET', '/', [], ['ip' => $ip]), $next);
+        }
+
+        $property = (new ReflectionClass($middleware))->getProperty('requests');
+        $requests = $property->getValue($middleware);
+        self::assertIsArray($requests);
+        self::assertCount(2, $requests);
+        self::assertArrayNotHasKey('one', $requests);
     }
 
     public function testResponseWrapperMiddlewareWrapsSuccessAndFailure(): void

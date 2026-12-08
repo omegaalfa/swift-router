@@ -24,6 +24,20 @@
 - Adaptação explícita para middleware PSR-15 em rotas nativas.
 - Corrigidos diagnósticos PHPStan MAX no código-fonte e depreciações dos testes.
 
+## [Unreleased] - Auditoria Claude
+
+- Corrigidos ramos paramétricos com sufixos distintos e definida precedência
+  literal, sufixada e genérica, independentemente da ordem de registro.
+- Rotas com sufixo não aceitam parâmetros vazios; duplicidades mantêm a política
+  existente de último registro vencedor.
+- A adaptação PSR-15 preserva headers, query, body/stream, cookies e atributos,
+  propagando alterações de request entre middlewares.
+- `AuthMiddleware` exige credencial explícita e não injeta identidade fixa.
+- `RateLimitMiddleware` aceita limites configuráveis e retém no máximo o número
+  configurado de buckets; `CorsMiddleware` aceita métodos e origens configuráveis.
+- Removido o ramo LRU morto: o cache de rotas usa exclusivamente CLOCK limitado.
+- CI alinhado ao PHPStan MAX e à matriz PHP 8.4–8.6.
+
 ## [2.0.0] - 2025-12-27 - Auditoria de Segurança
 
 ### 🔴 Correções Críticas

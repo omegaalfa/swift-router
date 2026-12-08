@@ -147,6 +147,41 @@ final class TreeRouterTest extends TestCase
         self::assertSame('1', $response->headers['X-PSR']);
     }
 
+    public function testPsr15AdapterPreservesRequestDataAndPropagatesRequestChanges(): void
+    {
+        $router = new SwiftRouter();
+        $router->post('/psr/:id', static fn (): string => 'ok', [
+            new class () implements PsrMiddlewareInterface {
+                public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
+                {
+                    \PHPUnit\Framework\Assert::assertSame('yes', $request->getHeaderLine('X-Input'));
+                    \PHPUnit\Framework\Assert::assertSame(['term' => 'router'], $request->getQueryParams());
+                    \PHPUnit\Framework\Assert::assertSame('payload', (string) $request->getBody());
+                    \PHPUnit\Framework\Assert::assertSame('abc', $request->getAttribute('request-id'));
+                    \PHPUnit\Framework\Assert::assertSame('42', $request->getAttribute('id'));
+                    return $handler->handle($request->withHeader('X-Changed', 'yes'));
+                }
+            },
+            new class () implements PsrMiddlewareInterface {
+                public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
+                {
+                    \PHPUnit\Framework\Assert::assertSame('yes', $request->getHeaderLine('X-Changed'));
+                    return $handler->handle($request)->withHeader('X-PSR', 'preserved');
+                }
+            },
+        ]);
+
+        $response = $router->dispatch('POST', '/psr/42', [
+            'headers' => ['X-Input' => 'yes'],
+            'query' => ['term' => 'router'],
+            'body' => 'payload',
+            'attributes' => ['request-id' => 'abc'],
+        ]);
+
+        self::assertSame('ok', $response->body);
+        self::assertSame('preserved', $response->headers['X-PSR']);
+    }
+
     public function testNestedGroupsPreserveParentMiddlewares(): void
     {
         $router = new SwiftRouter();
