@@ -1,0 +1,10 @@
+{
+  "environment": {"php": "8.6.0", "opcache_cli": false, "iterations": 300, "samples": 40},
+  "post_s3_median_ns": {
+    "10": {"static": 1430.2, "dynamic_hit": 2432.0, "dynamic_miss": 4456.2, "dispatch": 2793.8, "middleware": 5020.1},
+    "100": {"static": 1469.5, "dynamic_hit": 2457.9, "dynamic_miss": 4525.9, "dispatch": 2861.5, "middleware": 5094.4},
+    "1000": {"static": 1499.7, "dynamic_hit": 2438.5, "dynamic_miss": 4521.8, "dispatch": 2814.7, "middleware": 5085.6},
+    "10000": {"static": 1486.1, "dynamic_hit": 2409.0, "dynamic_miss": 4421.6, "dispatch": 2749.1, "middleware": 4997.1}
+  },
+  "note": "p95/p99 e cenários de hit-rate são regeneráveis pelo benchmark.php; os valores deste arquivo são o resumo pós-S3."
+}
