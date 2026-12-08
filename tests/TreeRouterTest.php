@@ -12,6 +12,10 @@ use Omegaalfa\SwiftRouter\Router\TreeRouter;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use RuntimeException;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Server\MiddlewareInterface as PsrMiddlewareInterface;
+use Psr\Http\Server\RequestHandlerInterface;
 
 final class TreeRouterTest extends TestCase
 {
@@ -100,12 +104,47 @@ final class TreeRouterTest extends TestCase
 
         $treeReflection = new ReflectionClass(TreeRouter::class);
         $property = $treeReflection->getProperty('globalMiddlewares');
-        $property->setAccessible(true);
 
         $middlewares = $property->getValue($router);
+        self::assertIsArray($middlewares);
 
         $this->assertNotSame($callable, $middlewares[0]);
         $this->assertInstanceOf(MiddlewareInterface::class, $middlewares[0]);
+    }
+
+    public function testParametersKeepTheirOwnNamesAtSharedNodes(): void
+    {
+        $router = new SwiftRouter();
+        $router->get('/teams/:team/members', static fn (RequestContext $context): array => $context->params);
+        $router->get('/teams/:group/schedule', static fn (RequestContext $context): array => $context->params);
+        self::assertSame(['group' => 'blue'], $router->dispatch('GET', '/teams/blue/schedule')->body);
+    }
+
+    public function testGroupStateIsRestoredAfterCallbackException(): void
+    {
+        $router = new SwiftRouter();
+        try {
+            $router->group('/broken', static function (): void {
+                throw new \LogicException('stop');
+            });
+        } catch (\LogicException) {
+        }
+        $router->get('/ok', static fn (): string => 'ok');
+        self::assertSame('ok', $router->dispatch('GET', '/ok')->body);
+    }
+
+    public function testPsr15MiddlewareIsAdaptedAtTheBoundary(): void
+    {
+        $router = new SwiftRouter();
+        $router->get('/psr', static fn (): string => 'ok', [new class () implements PsrMiddlewareInterface {
+            public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
+            {
+                return $handler->handle($request)->withHeader('X-PSR', '1');
+            }
+        }]);
+        $response = $router->dispatch('GET', '/psr');
+        self::assertSame('ok', $response->body);
+        self::assertSame('1', $response->headers['X-PSR']);
     }
 
     public function testNestedGroupsPreserveParentMiddlewares(): void
@@ -204,7 +243,9 @@ final class TreeRouterTest extends TestCase
         $this->assertSame('missing', $router->dispatch('GET', '/pipeline')->body);
         $router->use(static function (RequestContext $context, callable $next): Response {
             $context->set('late', 'present');
-            return $next($context);
+            $response = $next($context);
+            self::assertInstanceOf(Response::class, $response);
+            return $response;
         });
 
         $this->assertSame('present', $router->dispatch('GET', '/pipeline')->body);

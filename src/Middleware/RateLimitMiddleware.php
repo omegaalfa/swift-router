@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Omegaalfa\SwiftRouter\Middleware;
 
 use Omegaalfa\SwiftRouter\Interfaces\MiddlewareInterface;
@@ -8,9 +10,7 @@ use Omegaalfa\SwiftRouter\Router\Response;
 
 class RateLimitMiddleware implements MiddlewareInterface
 {
-    /**
-     * @var array <int, mixed>
-     */
+    /** @var array<string, list<int>> */
     private array $requests = [];
 
     /**
@@ -30,18 +30,19 @@ class RateLimitMiddleware implements MiddlewareInterface
      */
     public function process(RequestContext $context, callable $next): Response
     {
-        $ip = $context->get('ip', '127.0.0.1');
+        $value = $context->get('ip', '127.0.0.1');
+        $ip = is_string($value) ? $value : '127.0.0.1';
         $now = time();
+        $window = $this->window;
 
         // Limpa requisições antigas
-        $this->requests[$ip] = array_filter(
+        $this->requests[$ip] = array_values(array_filter(
             $this->requests[$ip] ?? [],
-            fn($time) => $time > $now - $this->window
-        );
+            static fn (int $time): bool => $time > $now - $window
+        ));
 
         // Verifica limite
         if (count($this->requests[$ip]) >= $this->maxRequests) {
-            echo "🚫 Rate limit exceeded\n\n";
             return (new Response())
                 ->withStatus(429)
                 ->withBody(['error' => 'Too many requests'])
@@ -50,8 +51,8 @@ class RateLimitMiddleware implements MiddlewareInterface
 
         // Registra requisição
         $this->requests[$ip][] = $now;
-        echo "✅ Request allowed ({$ip}): " . count($this->requests[$ip]) . "/{$this->maxRequests}\n";
-
-        return $next($context);
+        /** @var Response $response */
+        $response = $next($context);
+        return $response;
     }
 }

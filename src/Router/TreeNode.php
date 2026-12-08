@@ -12,7 +12,7 @@ class TreeNode
     /** @var array<string, TreeNode> */
     public array $children = [];
 
-    /** @var array<int, OmegaMiddlewareInterface|PsrMiddlewareInterface> */
+    /** @var array<int, OmegaMiddlewareInterface|PsrMiddlewareInterface|callable> */
     public array $middlewares = [];
 
     /**
@@ -24,6 +24,8 @@ class TreeNode
      * @var string|null
      */
     public ?string $paramName = null;
+
+    public ?string $paramSuffix = null;
 
     /** @var bool */
     public bool $isEndOfRoute = false;
@@ -40,4 +42,10 @@ class TreeNode
      * @var array<string, string>
      */
     public array $constraints = [];
+
+    /** @var list<string> */
+    public array $parameterNames = [];
+
+    /** Identidade interna estável da rota terminal. */
+    public int $routeId = 0;
 }

@@ -53,10 +53,10 @@ enum HttpMethod: string
     /**
      * Retorna todos os métodos válidos como array de strings
      *
-     * @return array<string>
+     * @return list<string>
      */
     public static function values(): array
     {
-        return array_map(static fn(self $method) => $method->value, self::cases());
+        return array_map(static fn (self $method) => $method->value, self::cases());
     }
 }

@@ -19,12 +19,39 @@ final class MicrotimeOverride
     public static function next(bool $getAsFloat = false): float
     {
         if (empty(self::$values)) {
-            return \microtime($getAsFloat);
+            return (float) \microtime($getAsFloat);
         }
 
-        return array_shift(self::$values);
+        return (float) array_shift(self::$values);
     }
 
+    public static function reset(): void
+    {
+        self::$values = [];
+    }
+}
+
+final class HrtimeOverride
+{
+    /** @var list<int> */
+    private static array $values = [];
+    public static function push(int $value): void
+    {
+        self::$values[] = $value;
+    }
+    /** @return int|list<int> */
+    public static function next(bool $asNumber = false): int|array
+    {
+        if (self::$values === []) {
+            $value = \hrtime($asNumber);
+            if (is_array($value)) {
+                return [(int) $value[0], (int) $value[1]];
+            }
+            return (int) $value;
+        }
+        $value = array_shift(self::$values);
+        return $value;
+    }
     public static function reset(): void
     {
         self::$values = [];
@@ -37,10 +64,18 @@ if (!function_exists(__NAMESPACE__ . '\\microtime')) {
         return MicrotimeOverride::next($getAsFloat);
     }
 }
+if (!function_exists(__NAMESPACE__ . '\\hrtime')) {
+    /** @return int|list<int> */
+    function hrtime(bool $asNumber = false): int|array
+    {
+        return HrtimeOverride::next($asNumber);
+    }
+}
 
 namespace Omegaalfa\SwiftRouter\Tests;
 
 use Omegaalfa\SwiftRouter\Middleware\MicrotimeOverride;
+use Omegaalfa\SwiftRouter\Middleware\HrtimeOverride;
 use Omegaalfa\SwiftRouter\Middleware\TimerMiddleware;
 use Omegaalfa\SwiftRouter\Router\RequestContext;
 use Omegaalfa\SwiftRouter\Router\Response;
@@ -51,12 +86,13 @@ final class TimerMiddlewareTest extends TestCase
     protected function tearDown(): void
     {
         MicrotimeOverride::reset();
+        HrtimeOverride::reset();
     }
 
     public function testTimerRecordsAccurateDuration(): void
     {
-        MicrotimeOverride::push(1.0);
-        MicrotimeOverride::push(1.1);
+        HrtimeOverride::push(1_000_000_000);
+        HrtimeOverride::push(1_100_000_000);
 
         $middleware = new TimerMiddleware();
         $response = $middleware->process(
@@ -66,5 +102,18 @@ final class TimerMiddlewareTest extends TestCase
 
         $this->assertSame('ok', $response->body);
         $this->assertSame('100.000ms', $response->headers['X-Response-Time']);
+    }
+
+    public function testTimerUsesNanosecondsWithoutRoundingAwaySubMillisecondPrecision(): void
+    {
+        HrtimeOverride::push(0);
+        HrtimeOverride::push(1_000_000_000_000);
+
+        $response = (new TimerMiddleware())->process(
+            new RequestContext('GET', '/'),
+            static fn () => new Response('ok')
+        );
+
+        $this->assertSame('1000000.000ms', $response->headers['X-Response-Time']);
     }
 }

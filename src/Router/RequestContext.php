@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-
 namespace Omegaalfa\SwiftRouter\Router;
 
 class RequestContext
@@ -18,8 +17,7 @@ class RequestContext
         public string $path,
         public array  $params = [],
         public array  $data = []
-    )
-    {
+    ) {
     }
 
     /**

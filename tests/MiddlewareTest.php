@@ -93,6 +93,17 @@ final class MiddlewareTest extends TestCase
         $this->assertSame('application/json; charset=utf-8', $response->headers['Content-Type']);
     }
 
+    public function testJsonMiddlewarePreservesUnicodeAndSlashes(): void
+    {
+        $middleware = new JsonMiddleware();
+        $response = $middleware->process(
+            new RequestContext('GET', '/'),
+            static fn (RequestContext $context) => new Response(['text' => 'á/b'])
+        );
+
+        $this->assertSame('{"text":"á/b"}', $response->body);
+    }
+
     public function testJsonMiddlewareLeavesNonArrayBody(): void
     {
         $middleware = new JsonMiddleware();
@@ -222,10 +233,8 @@ final class MiddlewareTest extends TestCase
         $reflection = new ReflectionClass($middleware);
 
         $requestsProperty = $reflection->getProperty('requests');
-        $requestsProperty->setAccessible(true);
 
         $windowProperty = $reflection->getProperty('window');
-        $windowProperty->setAccessible(true);
         $windowProperty->setValue($middleware, 3);
 
         $oldTimestamp = time() - 3;
@@ -244,6 +253,21 @@ final class MiddlewareTest extends TestCase
         $this->assertSame('ok', $response->body);
     }
 
+    public function testRateLimitMiddlewareUsesDefaultBucketForNonStringIp(): void
+    {
+        $middleware = new RateLimitMiddleware();
+        $reflection = new ReflectionClass($middleware);
+        $maxRequests = $reflection->getProperty('maxRequests');
+        $maxRequests->setValue($middleware, 1);
+        $next = static fn () => new Response('ok');
+
+        $first = $middleware->process(new RequestContext('GET', '/', [], ['ip' => 123]), $next);
+        $second = $middleware->process(new RequestContext('GET', '/', [], ['ip' => []]), $next);
+
+        $this->assertSame(200, $first->statusCode);
+        $this->assertSame(429, $second->statusCode);
+    }
+
     public function testResponseWrapperMiddlewareWrapsSuccessAndFailure(): void
     {
         $middleware = new ResponseWrapperMiddleware();
@@ -253,8 +277,10 @@ final class MiddlewareTest extends TestCase
             static fn (RequestContext $context) => new Response('value')
         );
 
+        self::assertIsArray($success->body);
         $this->assertTrue($success->body['success']);
         $this->assertSame('value', $success->body['data']);
+        self::assertIsString($success->body['timestamp']);
         $this->assertMatchesRegularExpression('#^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$#', $success->body['timestamp']);
 
         $failureResponse = $middleware->process(
@@ -262,8 +288,10 @@ final class MiddlewareTest extends TestCase
             static fn (RequestContext $context) => (new Response('fail'))->withStatus(500)
         );
 
+        self::assertIsArray($failureResponse->body);
         $this->assertFalse($failureResponse->body['success']);
         $this->assertSame('fail', $failureResponse->body['error']);
+        self::assertIsString($failureResponse->body['timestamp']);
         $this->assertMatchesRegularExpression('#^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$#', $failureResponse->body['timestamp']);
     }
 }

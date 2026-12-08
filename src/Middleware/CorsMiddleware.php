@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Omegaalfa\SwiftRouter\Middleware;
 
 use Omegaalfa\SwiftRouter\Interfaces\MiddlewareInterface;
@@ -10,6 +12,7 @@ class CorsMiddleware implements MiddlewareInterface
 {
     public function process(RequestContext $context, callable $next): Response
     {
+        /** @var Response $response */
         $response = $next($context);
 
         return $response

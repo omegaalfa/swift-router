@@ -1,5 +1,29 @@
 # Changelog - Swift Router
 
+## [Unreleased] - S3
+
+- Pipelines de middleware de rota passaram a ser compiladas por identidade estável da rota, com um único cache CLOCK limitado a 256 entradas; a admissão separada e a reconstrução por URL foram removidas.
+- O escopo do PHPStan MAX foi restaurado para `src/` e `tests/`, sem suppressions ou baselines.
+- Adicionado runner reproduzível de benchmark S3 com matching, dispatch, middleware, churn, percentuais de acerto e percentis.
+
+## [Unreleased] - S4
+
+- Arena competitiva ampliada com Wajha; `omegaalfa/functional-router` documentado como N/A por indisponibilidade no Packagist.
+- Persistidos benchmarks CLI/HTTP, retenção prolongada e relatórios finais de auditoria e release.
+- Release readiness permanece NO-GO até MSI do Infection atingir 90%.
+- Adicionados os helpers fluentes `head()`, `options()`, `match()`, `any()` e `route()` à fachada `SwiftRouter`; `match()` valida a lista inteira antes do registro.
+- `CONNECT` e `TRACE` permanecem indisponíveis porque não são suportados por `HttpMethod` nem pelo Core.
+
+## [Unreleased] - S2
+
+- Corrigida a associação de nomes de parâmetros em ramos compartilhados da Trie.
+- Corrigidos HEAD explícito, OPTIONS, 405/Allow e placeholders vazios.
+- Corrigida a restauração de estado de grupos após exceções.
+- Limitada e invalidada a admissão de pipelines e os caches configuráveis.
+- Removido o vazamento de mensagens de exceção e a saída direta dos middlewares.
+- Adaptação explícita para middleware PSR-15 em rotas nativas.
+- Corrigidos diagnósticos PHPStan MAX no código-fonte e depreciações dos testes.
+
 ## [2.0.0] - 2025-12-27 - Auditoria de Segurança
 
 ### 🔴 Correções Críticas

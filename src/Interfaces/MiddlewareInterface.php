@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-
 namespace Omegaalfa\SwiftRouter\Interfaces;
 
 use Omegaalfa\SwiftRouter\Router\RequestContext;
@@ -14,7 +13,7 @@ interface MiddlewareInterface
      * Processa a requisição
      *
      * @param RequestContext $context Contexto da requisição
-     * @param callable $next Próximo middleware/handler na cadeia
+     * @param callable(RequestContext): Response $next Próximo middleware/handler na cadeia
      * @return Response
      */
     public function process(RequestContext $context, callable $next): Response;

@@ -22,6 +22,7 @@ final class MatchingRegressionTest extends TestCase
 
             for ($i = 0; $i < 3; ++$i) {
                 $route = $router->findRoute(strtolower($method), '/acme/files/new/value/edit');
+                self::assertNotNull($route);
                 self::assertSame($handler, $route['handler']);
                 self::assertSame(['tenant' => 'acme', 'id' => 'new', 'action' => 'value'], $route['params']);
                 $router->clearCache();
@@ -36,7 +37,9 @@ final class MatchingRegressionTest extends TestCase
         $prefix = '/' . implode('/', array_fill(0, 128, 'segment'));
         $router->get($prefix . '/:id/:id', static fn () => null);
         for ($i = 0; $i < 10; ++$i) {
-            self::assertSame(['id' => (string) $i], $router->findRoute('GET', $prefix . '/first/' . $i)['params']);
+            $route = $router->findRoute('GET', $prefix . '/first/' . $i);
+            self::assertNotNull($route);
+            self::assertSame(['id' => (string) $i], $route['params']);
         }
     }
 
@@ -49,12 +52,15 @@ final class MatchingRegressionTest extends TestCase
             $router->findRoute('GET', '/users/' . $id);
         }
         $cache = (new ReflectionProperty(TreeRouter::class, 'routeCache'))->getValue($router);
+        self::assertIsArray($cache);
         self::assertSame(['/GET::/users/a', '/GET::/users/c'], array_keys($cache));
 
         $handler = static fn () => 'static';
         $router->get('/users/a', $handler);
         self::assertSame(0, $router->getStats()['cached_routes']);
-        self::assertSame($handler, $router->findRoute('GET', '/users/a')['handler']);
+        $route = $router->findRoute('GET', '/users/a');
+        self::assertNotNull($route);
+        self::assertSame($handler, $route['handler']);
     }
 
     public function testNormalizedStaticLookupAndReturnedArraysRemainIndependent(): void
@@ -64,12 +70,16 @@ final class MatchingRegressionTest extends TestCase
         $router->get('/users/a%20b', $handler);
         $router->get('/users/:id', $handler);
         $static = $router->findRoute('get', '//users//a%20b///');
+        self::assertNotNull($static);
         self::assertSame($handler, $static['handler']);
         self::assertSame([], $static['params']);
         self::assertSame(0, $router->getStats()['cached_routes']);
         $result = $router->findRoute('GET', '/users/42');
+        self::assertNotNull($result);
         $result['params']['id'] = 'changed';
-        self::assertSame(['id' => '42'], $router->findRoute('GET', '/users/42')['params']);
+        $fresh = $router->findRoute('GET', '/users/42');
+        self::assertNotNull($fresh);
+        self::assertSame(['id' => '42'], $fresh['params']);
 
         $this->expectException(InvalidArgumentException::class);
         $router->findRoute('GET', '/users/%5c');
@@ -98,8 +108,12 @@ final class MatchingRegressionTest extends TestCase
                 if (!$hit && count($expected) > $limit) {
                     unset($expected[array_key_first($expected)]);
                 }
-                self::assertSame(['id' => $id], $router->findRoute('GET', '/users/' . $id)['params']);
-                self::assertSame(array_keys($expected), array_keys($property->getValue($router)));
+                $route = $router->findRoute('GET', '/users/' . $id);
+                self::assertNotNull($route);
+                self::assertSame(['id' => $id], $route['params']);
+                $cache = $property->getValue($router);
+                self::assertIsArray($cache);
+                self::assertSame(array_keys($expected), array_keys($cache));
             }
         }
         $router->clearCache();

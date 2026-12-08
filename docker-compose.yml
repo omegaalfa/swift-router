@@ -1,0 +1,130 @@
+name: swift-router
+
+x-frankenphp-common: &frankenphp-common
+  working_dir: /app
+  volumes:
+    - ./:/app
+  environment:
+    SERVER_NAME: ":80"
+    SERVER_ROOT: "benchmarks/http"
+    SWIFT_ROUTER_BENCHMARK_ROUTES: "${SWIFT_ROUTER_BENCHMARK_ROUTES:-1000}"
+  init: true
+  stop_grace_period: 5s
+  tty: true
+
+services:
+  composer:
+    image: composer:2
+    working_dir: /app
+    volumes:
+      - ./:/app
+    profiles: ["tools"]
+
+  php84-cli:
+    image: dunglas/frankenphp:1-php8.4-bookworm
+    working_dir: /app
+    volumes:
+      - ./:/app
+    entrypoint: ["php"]
+    command: ["-v"]
+    init: true
+    profiles: ["tools"]
+
+  # PHP 8.4 - modo clássico.
+  frankenphp84-classic:
+    <<: *frankenphp-common
+    image: dunglas/frankenphp:1-php8.4-bookworm
+    ports:
+      - "${SWIFT_ROUTER_PHP84_CLASSIC_PORT:-8080}:80"
+
+  # PHP 8.4 - worker limpo para benchmark.
+  # Sem watch para evitar ruído e reinicializações durante medições.
+  frankenphp84-worker:
+    <<: *frankenphp-common
+    image: dunglas/frankenphp:1-php8.4-bookworm
+    environment:
+      SERVER_NAME: ":80"
+      SERVER_ROOT: "benchmarks/http"
+      SWIFT_ROUTER_BENCHMARK_ROUTES: "${SWIFT_ROUTER_BENCHMARK_ROUTES:-1000}"
+      FRANKENPHP_CONFIG: "worker /app/benchmarks/http/worker.php ${SWIFT_ROUTER_WORKERS:-1}"
+    ports:
+      - "${SWIFT_ROUTER_PHP84_WORKER_PORT:-8081}:80"
+
+  # PHP 8.4 - worker para desenvolvimento.
+  # Usa o CLI oficial --watch: ao alterar PHP, reinicia somente o worker.
+  frankenphp84-worker-dev:
+    image: dunglas/frankenphp:1-php8.4-bookworm
+    working_dir: /app
+    volumes:
+      - ./:/app
+    command:
+      - frankenphp
+      - php-server
+      - --root
+      - /app/benchmarks/http
+      - --listen
+      - :80
+      - --worker
+      - /app/benchmarks/http/worker.php
+      - --watch=/app/**/*.php
+    environment:
+      SERVER_NAME: ":80"
+    ports:
+      - "${SWIFT_ROUTER_PHP84_WORKER_DEV_PORT:-8084}:80"
+    init: true
+    stop_grace_period: 5s
+    tty: true
+    profiles: ["dev"]
+
+  php85-cli:
+    image: dunglas/frankenphp:1-php8.5-bookworm
+    working_dir: /app
+    volumes:
+      - ./:/app
+    entrypoint: ["php"]
+    command: ["-v"]
+    init: true
+    profiles: ["php85", "tools"]
+
+  frankenphp85-classic:
+    <<: *frankenphp-common
+    image: dunglas/frankenphp:1-php8.5-bookworm
+    ports:
+      - "${SWIFT_ROUTER_PHP85_CLASSIC_PORT:-8082}:80"
+    profiles: ["php85"]
+
+  frankenphp85-worker:
+    <<: *frankenphp-common
+    image: dunglas/frankenphp:1-php8.5-bookworm
+    environment:
+      SERVER_NAME: ":80"
+      SERVER_ROOT: "benchmarks/http"
+      SWIFT_ROUTER_BENCHMARK_ROUTES: "${SWIFT_ROUTER_BENCHMARK_ROUTES:-1000}"
+      FRANKENPHP_CONFIG: "worker /app/benchmarks/http/worker.php ${SWIFT_ROUTER_WORKERS:-1}"
+    ports:
+      - "${SWIFT_ROUTER_PHP85_WORKER_PORT:-8083}:80"
+    profiles: ["php85"]
+
+  frankenphp85-worker-dev:
+    image: dunglas/frankenphp:1-php8.5-bookworm
+    working_dir: /app
+    volumes:
+      - ./:/app
+    command:
+      - frankenphp
+      - php-server
+      - --root
+      - /app/benchmarks/http
+      - --listen
+      - :80
+      - --worker
+      - /app/benchmarks/http/worker.php
+      - --watch=/app/**/*.php
+    environment:
+      SERVER_NAME: ":80"
+    ports:
+      - "${SWIFT_ROUTER_PHP85_WORKER_DEV_PORT:-8085}:80"
+    init: true
+    stop_grace_period: 5s
+    tty: true
+    profiles: ["php85", "dev"]

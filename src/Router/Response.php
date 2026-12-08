@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-
 namespace Omegaalfa\SwiftRouter\Router;
 
 class Response
@@ -14,8 +13,7 @@ class Response
         public mixed $body = null,
         public int   $statusCode = 200,
         public array $headers = []
-    )
-    {
+    ) {
     }
 
     /**
@@ -56,5 +54,11 @@ class Response
         $clone = clone $this;
         $clone->headers[$name] = $value;
         return $clone;
+    }
+
+    /** @return array<string, string> */
+    public function getHeaders(): array
+    {
+        return $this->headers;
     }
 }

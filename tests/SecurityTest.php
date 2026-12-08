@@ -20,7 +20,7 @@ final class SecurityTest extends TestCase
         $router = new SwiftRouter();
 
         // Métodos válidos devem funcionar
-        $router->get('/test', fn() => 'ok');
+        $router->get('/test', fn () => 'ok');
 
         $this->expectNotToPerformAssertions();
         $router->dispatch('GET', '/test');
@@ -32,7 +32,7 @@ final class SecurityTest extends TestCase
     public function testInvalidHttpMethodThrowsException(): void
     {
         $router = new SwiftRouter();
-        $router->get('/test', fn() => 'ok');
+        $router->get('/test', fn () => 'ok');
 
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('Invalid HTTP method');
@@ -46,7 +46,7 @@ final class SecurityTest extends TestCase
     public function testHttpMethodCaseInsensitive(): void
     {
         $router = new SwiftRouter();
-        $router->get('/test', fn() => 'ok');
+        $router->get('/test', fn () => 'ok');
 
         $response1 = $router->dispatch('GET', '/test');
         $response2 = $router->dispatch('get', '/test');
@@ -63,7 +63,7 @@ final class SecurityTest extends TestCase
     public function testHeadMethodSupport(): void
     {
         $router = new SwiftRouter();
-        $router->get('/test', fn() => ['data' => 'test']);
+        $router->get('/test', fn () => ['data' => 'test']);
 
         $response = $router->dispatch('HEAD', '/test');
 
@@ -77,8 +77,8 @@ final class SecurityTest extends TestCase
     public function testOptionsMethodSupport(): void
     {
         $router = new SwiftRouter();
-        $router->get('/test', fn() => 'ok');
-        $router->post('/test', fn() => 'ok');
+        $router->get('/test', fn () => 'ok');
+        $router->post('/test', fn () => 'ok');
 
         $response = $router->dispatch('OPTIONS', '/test');
 
@@ -100,7 +100,7 @@ final class SecurityTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('Path traversal detected');
 
-        $router->get('/test/../admin', fn() => 'ok');
+        $router->get('/test/../admin', fn () => 'ok');
     }
 
     /**
@@ -109,7 +109,7 @@ final class SecurityTest extends TestCase
     public function testDoubleSlashNormalization(): void
     {
         $router = new SwiftRouter();
-        $router->get('/api/users', fn() => 'users');
+        $router->get('/api/users', fn () => 'users');
 
         // Todas estas devem encontrar a mesma rota
         $response1 = $router->dispatch('GET', '/api/users');
@@ -125,7 +125,6 @@ final class SecurityTest extends TestCase
     {
         $router = new SwiftRouter();
         $method = new \ReflectionMethod($router, 'normalizePath');
-        $method->setAccessible(true);
 
         foreach ([
             '/' => '/', '/users' => '/users', '/users/' => '/users',
@@ -157,6 +156,47 @@ final class SecurityTest extends TestCase
         $router->dispatch('GET', '/users/%2e%2e/admin');
     }
 
+    public function testRootDoesNotMatchEmptyDynamicParameter(): void
+    {
+        $router = new SwiftRouter();
+        $router->get('/:slug', static fn (): string => 'slug');
+        $this->expectException(\RuntimeException::class);
+        $router->dispatch('GET', '/');
+    }
+
+    public function testPlaceholderSuffixIsMatchedAndNamedWithoutSuffix(): void
+    {
+        $router = new SwiftRouter();
+        $router->get('/reports/:name.json', static fn (RequestContext $context): array => $context->params);
+        self::assertSame(['name' => 'daily'], $router->dispatch('GET', '/reports/daily.json')->body);
+        self::assertNull($router->findRoute('GET', '/reports/daily.xml'));
+    }
+
+    public function testExplicitHeadRouteAndMissingOptions(): void
+    {
+        $router = new SwiftRouter();
+        $router->addRoute('HEAD', '/health', static fn (): string => 'head');
+        self::assertSame(200, $router->dispatch('HEAD', '/health')->statusCode);
+        $this->expectException(\RuntimeException::class);
+        $router->dispatch('OPTIONS', '/missing');
+    }
+
+    public function testMethodNotAllowedReturnsAllow(): void
+    {
+        $router = new SwiftRouter();
+        $router->get('/health', static fn (): string => 'ok');
+        $response = $router->dispatch('POST', '/health');
+        self::assertSame(405, $response->statusCode);
+        self::assertSame('GET, HEAD, OPTIONS', $response->headers['Allow']);
+    }
+
+    public function testCacheLimitAndParameterLimitRejectInvalidValues(): void
+    {
+        $router = new SwiftRouter();
+        $this->expectException(\InvalidArgumentException::class);
+        $router->setCacheLimit(-1);
+    }
+
     /**
      * Testa limite de tamanho de parâmetro
      */
@@ -164,7 +204,11 @@ final class SecurityTest extends TestCase
     {
         $router = new SwiftRouter();
         $router->setMaxParamLength(10);
-        $router->get('/user/:id', fn($ctx) => $ctx->params['id']);
+        $router->get('/user/:id', static function (\Omegaalfa\SwiftRouter\Router\RequestContext $ctx): string {
+            $id = $ctx->params['id'] ?? null;
+            self::assertIsString($id);
+            return $id;
+        });
 
         // Parâmetro pequeno deve funcionar
         $response1 = $router->dispatch('GET', '/user/123');
@@ -188,7 +232,9 @@ final class SecurityTest extends TestCase
         $this->expectExceptionMessage('must be in allowed namespace');
 
         // Namespace não permitido
-        $router->get('/test', [\stdClass::class, 'method']);
+        /** @var array<int, string> $handler */
+        $handler = [\stdClass::class, 'method'];
+        $router->get('/test', $handler);
     }
 
     /**
@@ -212,11 +258,11 @@ final class SecurityTest extends TestCase
         $router = new SwiftRouter();
 
         // Middleware que lança exceção
-        $router->use(function($ctx, $next) {
+        $router->use(function ($ctx, $next) {
             throw new \Exception('Middleware error');
         });
 
-        $router->get('/test', fn() => 'never reached');
+        $router->get('/test', fn () => 'never reached');
 
         $response = $router->dispatch('GET', '/test');
 
@@ -262,7 +308,6 @@ final class SecurityTest extends TestCase
     {
         $methods = HttpMethod::values();
 
-        $this->assertIsArray($methods);
         $this->assertContains('GET', $methods);
         $this->assertContains('POST', $methods);
         $this->assertContains('PUT', $methods);

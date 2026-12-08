@@ -7,6 +7,8 @@ namespace Omegaalfa\SwiftRouter\Tests;
 use Omegaalfa\SwiftRouter\Router\RequestContext;
 use Omegaalfa\SwiftRouter\Router\Response;
 use Omegaalfa\SwiftRouter\Router\SwiftRouter;
+use Omegaalfa\SwiftRouter\Router\HttpMethod;
+use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 
 final class SwiftRouterHelpersTest extends TestCase
@@ -43,5 +45,65 @@ final class SwiftRouterHelpersTest extends TestCase
 
         $this->assertSame('fallback', $context->get('unknown', 'fallback'));
         $this->assertFalse($context->has('unknown'));
+    }
+
+    public function testHeadOptionsMatchAnyAndRouteAreFluent(): void
+    {
+        $router = new SwiftRouter();
+        $handler = static fn (): string => 'ok';
+
+        $this->assertSame($router, $router->head('/head', $handler));
+        $this->assertSame($router, $router->options('/options', $handler));
+        $this->assertSame($router, $router->match(['GET', 'POST'], '/matched', $handler));
+        $this->assertSame($router, $router->route('PUT', '/routed', $handler));
+        $this->assertSame($router, $router->any('/any', $handler));
+
+        self::assertSame(200, $router->dispatch('HEAD', '/head')->statusCode);
+        self::assertNull($router->dispatch('HEAD', '/head')->body);
+        self::assertSame('ok', $router->dispatch('OPTIONS', '/options')->body);
+        self::assertSame('ok', $router->dispatch('GET', '/matched')->body);
+        self::assertSame('ok', $router->dispatch('POST', '/matched')->body);
+        self::assertSame('ok', $router->dispatch('PUT', '/routed')->body);
+        foreach (HttpMethod::values() as $method) {
+            $response = $router->dispatch($method, '/any');
+            self::assertSame(200, $response->statusCode);
+            if ($method === 'HEAD') {
+                self::assertNull($response->body);
+                continue;
+            }
+            self::assertSame('ok', $response->body);
+        }
+    }
+
+    public function testMatchValidatesAllMethodsBeforeRegisteringAnyRoute(): void
+    {
+        $router = new SwiftRouter();
+        try {
+            $router->match(['GET', 'TRACE'], '/partial', static fn (): string => 'never');
+            self::fail('Expected invalid method to be rejected');
+        } catch (InvalidArgumentException $exception) {
+            self::assertStringContainsString('Invalid HTTP method', $exception->getMessage());
+        }
+        self::assertNull($router->findRoute('GET', '/partial'));
+    }
+
+    public function testMatchRejectsInvalidHandlerWithoutPartialRegistration(): void
+    {
+        $router = new SwiftRouter();
+        try {
+            $router->match(['GET', 'POST'], '/invalid', ['only-one']);
+            self::fail('Expected invalid handler to be rejected');
+        } catch (InvalidArgumentException $exception) {
+            self::assertStringContainsString('Array handler', $exception->getMessage());
+        }
+
+        self::assertNull($router->findRoute('GET', '/invalid'));
+        self::assertNull($router->findRoute('POST', '/invalid'));
+    }
+
+    public function testConnectAndTraceRemainUnsupportedByTheCore(): void
+    {
+        self::assertFalse(HttpMethod::isValid('CONNECT'));
+        self::assertFalse(HttpMethod::isValid('TRACE'));
     }
 }

@@ -14,7 +14,9 @@ class ValidationMiddleware implements MiddlewareInterface
     /**
      * @param array<string, string> $rules
      */
-    public function __construct(private array $rules) {}
+    public function __construct(private array $rules)
+    {
+    }
 
     public function process(RequestContext $context, callable $next): Response
     {
@@ -23,7 +25,7 @@ class ValidationMiddleware implements MiddlewareInterface
             $exists = isset($context->params[$param]);
             $value = $exists ? $context->params[$param] : null;
 
-            if ($rule === 'required' && (!$exists || $value === null || $value === '')) {
+            if ($rule === 'required' && (!$exists || $value === '')) {
                 return (new Response())
                     ->withStatus(400)
                     ->withBody(['error' => "Parameter '{$param}' is required"]);
@@ -36,6 +38,8 @@ class ValidationMiddleware implements MiddlewareInterface
             }
         }
 
-        return $next($context);
+        /** @var Response $response */
+        $response = $next($context);
+        return $response;
     }
 }
