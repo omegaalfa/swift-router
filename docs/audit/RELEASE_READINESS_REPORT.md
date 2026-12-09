@@ -3,16 +3,19 @@
 ## Escopo da decisão
 
 Este parecer consolida os gates de qualidade, o resultado final de mutation
-testing e a revisão independente dos sobreviventes. Não foram repetidos
-benchmarks nem o Infection nesta revisão, e nenhum arquivo de produção foi
-alterado.
+testing e a otimização cirúrgica de performance. A baseline e a comparação
+controlada estão em [`docs/benchmarks/s5/README.md`](../benchmarks/s5/README.md).
+A validação S6 está consolidada em
+[`docs/benchmarks/s6/README.md`](../benchmarks/s6/README.md). Nenhuma
+alteração experimental da S6 foi aceita; a implementação S5 permanece
+congelada para release.
 
 ## Gates
 
 | Gate | Resultado |
 |---|---|
-| PHPUnit | PASS — 109 testes, 36.383 asserções |
-| Cobertura de linhas | PASS — 97,03% (556/573) |
+| PHPUnit | PASS — 110 testes, 36.385 asserções |
+| Cobertura de linhas | PASS — 97,02% (554/571) |
 | PHPStan MAX (`src/`, `tests/`) | PASS — zero diagnósticos |
 | PHP lint | PASS |
 | Composer validate strict | PASS |
@@ -20,11 +23,11 @@ alterado.
 | Composer audit | PASS — sem advisories |
 | PHP CS Fixer dry-run | PASS — 0 arquivos pendentes |
 | Fuzz testing | PASS — 5.000 entradas, conforme evidência S4 |
-| Infection MSI | PASS — 90,49% |
-| Infection Covered MSI | PASS — 90,49% |
-| PHP 8.4.25 | PASS — 109 testes, 36.383 asserções, Docker `php84-cli` |
-| PHP 8.5.4 | PASS — 109 testes, 36.383 asserções |
-| PHP 8.6.0 | PASS — 109 testes, 36.383 asserções |
+| Infection MSI | PASS — 90,00% (574 mutantes; 509 mortos, 57 escapados, 8 timeouts) |
+| Infection Covered MSI | PASS — 90,00% |
+| PHP 8.4.25 | PASS — 110 testes, 36.385 asserções, Docker `php84-cli` |
+| PHP 8.5.4 | PASS — 110 testes, 36.385 asserções |
+| PHP 8.6.0 | PASS — 110 testes, 36.385 asserções |
 
 Os thresholds de MSI, Covered MSI e cobertura não foram reduzidos.
 
@@ -49,7 +52,7 @@ O código original não apresentou timeout nos seguintes cenários de churn:
   expulsão;
 - execução isolada de 20 testes de cache/pipeline/CLOCK com limite externo de
   30 segundos: 20/20 aprovados em 0,176 s;
-- suíte completa de 109 testes em PHP 8.4, 8.5 e 8.6.
+- suíte completa de 110 testes em PHP 8.4, 8.5 e 8.6.
 
 O laço original termina porque a mão avança modularmente a cada iteração,
 referências de segunda chance são limpas e uma entrada não referenciada é
@@ -58,9 +61,11 @@ admissão. Os timeouts aparecem quando os mutantes removem essa progressão ou
 impedem a saída do laço. Portanto, não há evidência de timeout no código de
 produção e esses eventos não são tratados como defeitos presentes no router.
 
-## Revisão dos 56 sobreviventes
+## Revisão dos 57 sobreviventes
 
-Os sobreviventes estão inventariados em
+Os 57 sobreviventes estão inventariados no resultado final de Infection e
+classificados no relatório de mutation testing. A revisão confirmou:
+
 [`MUTATION_TESTING_REPORT.md`](MUTATION_TESTING_REPORT.md). A revisão final
 confirmou:
 
@@ -74,7 +79,7 @@ confirmou:
   não produziram falha funcional nos testes de contrato, isolamento, cache,
   PSR-15 ou precedência.
 
-Nenhum dos 56 sobreviventes representa defeito real bloqueante comprovado.
+Nenhum dos 57 sobreviventes representa defeito real bloqueante comprovado.
 Eles permanecem como dívida de observabilidade/testes internos, não como falhas
 de produção. Não há justificativa técnica para alterar o código somente para
 eliminar mutantes equivalentes.
@@ -91,10 +96,20 @@ Não foram encontrados defeitos críticos ou altos pendentes nesta revisão.
 **GO para release.**
 
 O parecer é fundamentado em todos os gates obrigatórios aprovados, MSI e
-Covered MSI acima de 90%, cobertura de linhas acima de 95%, PHPStan MAX sem
-erros, suíte final verde nas versões PHP 8.4, 8.5 e 8.6, e na confirmação de
-que os oito timeouts pertencem aos mutantes e não ao código original.
+Covered MSI no threshold de 90%, cobertura de linhas acima de 95%, PHPStan MAX
+sem erros, suíte final verde nas versões PHP 8.4, 8.5 e 8.6, e na confirmação
+de que os oito timeouts pertencem aos mutantes e não ao código original. A
+otimização preservou o contrato e não introduziu regressão consistente no
+runner S3; a S6 não atribuiu ganhos à produção e não modificou o código. Os
+detalhes e limitações estão documentados nos relatórios S5 e S6.
 
 Limitações mantidas: benchmarks HTTP continuam sendo sanity/CLI conforme os
 relatórios de benchmark, e a certificação de workers persistentes reais não é
 inferida apenas pela suíte PHPUnit.
+
+## Encerramento S6
+
+O ciclo de otimização está encerrado. O código de produção corresponde à
+implementação S5 validada pela S6; as alternativas de mapa aninhado, tupla
+compacta e remoção de normalização foram descartadas ou permaneceram apenas
+como microbenchmarks. Não há ganhos S6 atribuíveis ao produto.

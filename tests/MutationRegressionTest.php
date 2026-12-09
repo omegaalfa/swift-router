@@ -275,6 +275,20 @@ final class MutationRegressionTest extends TestCase
         self::assertSame(255, array_key_last($cleared));
     }
 
+    public function testRouteRegistrationReusesPreallocatedCacheRings(): void
+    {
+        $router = new SwiftRouter();
+        $clockRingProperty = new ReflectionProperty(TreeRouter::class, 'clockRing');
+        $pipelineRingProperty = new ReflectionProperty(TreeRouter::class, 'pipelineRing');
+        $clockRing = $clockRingProperty->getValue($router);
+        $pipelineRing = $pipelineRingProperty->getValue($router);
+
+        $router->match(['GET', 'POST'], '/batch/:id', static fn (): string => 'ok');
+
+        self::assertSame($clockRing, $clockRingProperty->getValue($router));
+        self::assertSame($pipelineRing, $pipelineRingProperty->getValue($router));
+    }
+
     public function testPipelineClockRetainsARecentlyUsedRouteAfterCapacityIsReached(): void
     {
         $router = new SwiftRouter();

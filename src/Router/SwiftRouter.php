@@ -123,9 +123,12 @@ class SwiftRouter extends TreeRouter
             $normalizedMethods[] = HttpMethod::fromString($method)->value;
         }
 
-        foreach (array_unique($normalizedMethods) as $method) {
-            $this->addRoute($method, $path, $handler, $middlewares);
-        }
+        $methodsToRegister = array_unique($normalizedMethods);
+        $this->deferRouteInvalidation(function () use ($methodsToRegister, $path, $handler, $middlewares): void {
+            foreach ($methodsToRegister as $method) {
+                $this->addRoute($method, $path, $handler, $middlewares);
+            }
+        });
 
         return $this;
     }

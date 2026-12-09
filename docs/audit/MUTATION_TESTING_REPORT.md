@@ -15,15 +15,15 @@ Baseline fornecida:
 - 8 timeouts;
 - Covered MSI: 80,07%.
 
-Execução final:
+Execução final após a otimização S5:
 
-- 589 mutantes gerados;
-- 525 mortos;
-- 56 escapados;
+- 574 mutantes gerados;
+- 509 mortos;
+- 57 escapados;
 - 8 timeouts;
 - cobertura de código de mutação: 100%;
-- MSI: 90,49%;
-- Covered MSI: 90,49%.
+- MSI: 90,00%;
+- Covered MSI: 90,00%.
 
 O total gerado aumentou porque a execução final foi feita sobre o estado atual
 do código e da configuração do Infection; a baseline histórica não é uma
@@ -48,7 +48,7 @@ comparação perfeitamente pareada. A diferença é registrada, não compensada.
 
 ## Classificação dos sobreviventes
 
-Os 56 sobreviventes foram analisados individualmente no relatório JSON gerado
+Os 57 sobreviventes foram analisados individualmente no relatório JSON gerado
 em `/tmp/swiftrouter-infection-final6.json`.
 
 Equivalentes para os contratos públicos atuais:
@@ -148,12 +148,12 @@ classificá-los como mortos sem um mecanismo de timeout por teste.
 
 ## Gates
 
-- PHPUnit: **PASS**, 109 testes e 36.383 asserções.
-- Cobertura de linhas: **PASS**, 97,03% (556/573) com Xdebug 3.6.0alpha1.
+- PHPUnit: **PASS**, 110 testes e 36.385 asserções.
+- Cobertura de linhas: **PASS**, 97,02% (554/571) com Xdebug 3.6.0alpha1.
 - PHPStan MAX em `src/` e `tests/`: **PASS**, zero diagnósticos.
 - PHP CS Fixer dry-run: **PASS**, 0 arquivos pendentes.
 - PHP lint: **PASS**.
-- Infection MSI/Covered MSI: **PASS**, 90,49%.
+- Infection MSI/Covered MSI: **PASS**, 90,00%.
 
 ## Parecer
 
@@ -163,3 +163,11 @@ métricas. O parecer específico desta etapa é **GO para Mutation Testing**.
 Isso não constitui um parecer de release: a matriz PHP completa, auditoria de
 dependências e demais gates devem continuar sendo avaliados pelos relatórios
 de release correspondentes.
+
+## Addendum S5
+
+O mutation gate foi repetido uma única vez após as alterações cirúrgicas de
+invalidação e coleta de métodos. Os oito timeouts continuam restritos aos
+mutantes dos loops CLOCK/pipeline; os loops originais terminam nos testes de
+churn e na suíte completa. A redução nominal de 90,49% para 90,00% decorre da
+mudança do conjunto mutado (574 versus 589), não de relaxamento de threshold.

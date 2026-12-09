@@ -60,6 +60,9 @@ class TreeRouter
     private int $pipelineHand = 0;
     private int $pipelineCapacity = 256;
 
+    /** Evita reconstruir os rings durante um registro em lote. */
+    private bool $deferRouteInvalidation = false;
+
     /** @var int Tamanho máximo de parâmetro de rota */
     private int $maxParamLength = 255;
 
@@ -73,6 +76,7 @@ class TreeRouter
         $this->root = new TreeNode();
         $this->allowedNamespaces = $allowedNamespaces;
         $this->clockRing = array_fill(0, $this->cacheLimit, null);
+        $this->pipelineRing = array_fill(0, $this->pipelineCapacity, null);
     }
 
 
@@ -188,7 +192,10 @@ class TreeRouter
         /** @var list<MiddlewareInterface|PsrMiddlewareInterface> $allMiddlewares */
 
         // A tabela de rotas mudou; nenhum resultado derivado pode sobreviver.
-        $this->clearCache();
+        // Em registros em lote a invalidação é consolidada no final do lote.
+        if (!$this->deferRouteInvalidation) {
+            $this->clearCache();
+        }
 
         // Adiciona método ao caminho para evitar conflitos
         $routePath = $method . '::' . $fullPath;
@@ -390,25 +397,23 @@ class TreeRouter
         $originalMethod = $validatedMethod->value;
 
         $searchMethod = $originalMethod;
+        $checkedMethods = [$originalMethod];
         $route = $this->findRouteInternal($searchMethod, $path);
         if ($route === null && $originalMethod === 'HEAD') {
             $searchMethod = 'GET';
+            $checkedMethods[] = 'GET';
             $route = $this->findRouteInternal($searchMethod, $path);
         }
 
-        // Se não encontrou e é OPTIONS, retorna lista de métodos permitidos
-        if ($route === null && $originalMethod === 'OPTIONS') {
-            $options = $this->handleOptions($path);
-            if ($options !== null) {
-                return $options;
-            }
-        }
-
-        if ($route === null && $this->pathHasAnyRoute($path)) {
-            return (new Response())->withStatus(405)->withHeader('Allow', $this->allowedMethods($path));
-        }
-
         if ($route === null) {
+            $allowedMethods = $this->findAllowedMethods($path, $checkedMethods);
+            if ($allowedMethods !== []) {
+                $allow = implode(', ', $allowedMethods);
+                if ($originalMethod === 'OPTIONS') {
+                    return new Response()->withHeader('Allow', $allow)->withStatus(204);
+                }
+                return new Response()->withStatus(405)->withHeader('Allow', $allow);
+            }
             throw new RuntimeException("Route not found: {$originalMethod} {$path}");
         }
 
@@ -421,7 +426,9 @@ class TreeRouter
             $result = $handler($context, new Response());
             $response = $result instanceof Response ? $result : new Response($result);
             return $originalMethod === 'HEAD' ? $response->withBody(null) : $response;
-        } elseif ($this->globalMiddlewares === []) {
+        }
+
+        if ($this->globalMiddlewares === []) {
             $pipelineKey = $route['routeId'];
             $chain = $this->getOrBuildPipeline($pipelineKey, $handler, $route['middlewares']);
             /** @var Response $response */
@@ -616,52 +623,24 @@ class TreeRouter
     }
 
     /**
-     * Trata requisições OPTIONS retornando métodos permitidos
+     * Encontra os métodos permitidos em uma única passagem pelo matcher.
      *
-     * @param string $path
-     * @return Response
+     * @param list<string> $skipMethods Métodos já consultados pelo dispatch.
+     * @return list<string>
      */
-    private function handleOptions(string $path): ?Response
+    private function findAllowedMethods(string $path, array $skipMethods = []): array
     {
         $methods = [];
-        foreach (['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD'] as $method) {
-            if ($this->findRoute($method, $path) !== null) {
+        foreach (HttpMethod::values() as $method) {
+            if (in_array($method, $skipMethods, true)) {
+                continue;
+            }
+            if ($this->findRouteInternal($method, $path) !== null) {
                 $methods[] = $method;
             }
         }
-
-        if (in_array('GET', $methods, true) && !in_array('HEAD', $methods, true)) {
-            $methods[] = 'HEAD';
-        }
-
         if ($methods === []) {
-            return null;
-        }
-
-        $methods[] = 'OPTIONS';
-
-        return (new Response())
-            ->withHeader('Allow', implode(', ', array_unique($methods)))
-            ->withStatus(204);
-    }
-
-    private function pathHasAnyRoute(string $path): bool
-    {
-        foreach (HttpMethod::values() as $method) {
-            if ($this->findRouteInternal($method, $path) !== null) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private function allowedMethods(string $path): string
-    {
-        $methods = [];
-        foreach (HttpMethod::values() as $method) {
-            if ($this->findRouteInternal($method, $path) !== null) {
-                $methods[] = $method;
-            }
+            return [];
         }
         if (in_array('GET', $methods, true) && !in_array('HEAD', $methods, true)) {
             $methods[] = 'HEAD';
@@ -669,7 +648,7 @@ class TreeRouter
         if (!in_array('OPTIONS', $methods, true)) {
             $methods[] = 'OPTIONS';
         }
-        return implode(', ', $methods);
+        return $methods;
     }
 
     /**
@@ -747,7 +726,7 @@ class TreeRouter
             } catch (Throwable $e) {
                 // Retorna erro 500
                 // Nota: Em produção, considere usar um logger para registrar erros
-                return (new Response())
+                return new Response()
                     ->withStatus(500)
                     ->withBody(['error' => 'Internal server error']);
             }
@@ -902,14 +881,26 @@ class TreeRouter
     {
         $this->routeCache = [];
         $this->clockReferences = [];
-        $this->clockRing = array_fill(0, $this->cacheLimit, null);
         $this->clockFill = 0;
         $this->clockHand = 0;
         $this->compiledRoutePipelines = [];
         $this->pipelineReferences = [];
-        $this->pipelineRing = array_fill(0, $this->pipelineCapacity, null);
         $this->pipelineFill = 0;
         $this->pipelineHand = 0;
+    }
+
+    /** Executa registros relacionados com uma única invalidação consolidada. */
+    protected function deferRouteInvalidation(callable $callback): void
+    {
+        $previous = $this->deferRouteInvalidation;
+        $this->clearCache();
+        $this->deferRouteInvalidation = true;
+        try {
+            $callback();
+        } finally {
+            $this->deferRouteInvalidation = $previous;
+            $this->clearCache();
+        }
     }
 
     /**
@@ -951,7 +942,6 @@ class TreeRouter
     {
         $this->compiledRoutePipelines = [];
         $this->pipelineReferences = [];
-        $this->pipelineRing = array_fill(0, $this->pipelineCapacity, null);
         $this->pipelineFill = 0;
         $this->pipelineHand = 0;
     }
